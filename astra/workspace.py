@@ -264,6 +264,30 @@ def draft_write(root: str, path: str, text: str) -> dict:
                 current = _snapshot(directory, name)
         except FileNotFoundError:
             current = None
+    return _draft(path, current, text)
+
+
+def draft_edit(root: str, path: str, old: str, new: str, baseline: str) -> dict:
+    """Replace a single literal occurrence without normalizing any other bytes."""
+    *parents, name = _parts(path)
+    if not old:
+        raise ValueError("edit 需要一段包含原文的 old 参数")
+    with _root(root) as fd, _walk(fd, parents) as directory:
+        current = _check_base(directory, name, baseline)
+    if current is None:
+        raise WorkspaceConflict("原文件已不存在，请重新读取")
+    start = current.text.find(old)
+    if start < 0:
+        raise ValueError("未找到完全一致的原文，请检查空白和换行")
+    if current.text.find(old, start + 1) >= 0:
+        raise ValueError("原文出现多次，请加入更多上下文以唯一定位")
+    end = start + len(old)
+    text = current.text[:start] + new + current.text[end:]
+    _encoded(text)
+    return {**_draft(path, current, text), "edit_start": start, "edit_end": end}
+
+
+def _draft(path: str, current: _File | None, text: str) -> dict:
     return {
         "path": path,
         "text": text,

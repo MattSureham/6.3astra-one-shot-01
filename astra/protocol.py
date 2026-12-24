@@ -27,7 +27,10 @@ def build_prompt(agent: Row, ctx: Row, request: str, feedback: list[Row]) -> str
             '{"tool":"grep","query":"literal text"}',
         ]
     if agent["access"] == "review":
-        tools += ['{"tool":"write","path":"relative path","text":"entire revised file"}']
+        tools += [
+            '{"tool":"write","path":"relative path","text":"new file or full replacement after reading all pages"}',
+            '{"tool":"edit","path":"relative path","old":"unique exact text already read","new":"replacement"}',
+        ]
     if ctx["team"] and not ctx.get("private_input"):
         tools += ['{"tool":"send","agent":"name","text":"message"}']
         if agent["orchestrator"] and not ctx["restricted"]:

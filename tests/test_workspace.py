@@ -264,3 +264,17 @@ def test_bounded_literal_search(root):
     assert len(ws.search_files(root, "s.*a")) == 3
     with pytest.raises(ValueError):
         ws.search_files(root, "")
+
+
+@pytest.mark.parametrize(
+    ("prior", "search"), [("one", ""), ("aaa", "aa"), ("left and left", "left"), ("text", "absent")]
+)
+def test_edit_requires_one_exact_match(tmp_path, prior, search):
+    from astra.workspace import draft_edit, read_file
+
+    file = tmp_path / "file.txt"
+    file.write_text(prior)
+    base = read_file(str(tmp_path), file.name)
+    with pytest.raises(ValueError):
+        draft_edit(str(tmp_path), file.name, search, "change", base["sha256"])
+    assert file.read_text() == prior

@@ -11,6 +11,7 @@ from .db import Conn, Row, encode, event, get, require
 from .items import (
     FILE_GRANT,
     derived_from_request,
+    digest,
     link,
     needs_identity,
     normalize,
@@ -43,6 +44,8 @@ class Broker:
         self.scope = Scope(self.pid, agent, run["task_id"])
         self.parents = ctx["dependencies"]
         self.baselines: dict[str, str] = {}
+        self.windows: dict[str, list[tuple[int, int]]] = {}
+        self.file_ends: dict[str, int] = {}
         self.actions: set[str] = set()
 
     def ensure_fresh(self) -> None:
@@ -79,7 +82,7 @@ class Broker:
                 "待核实的冲突不得触发进一步写入或委派",
                 409,
             )
-        if tool in {"read", "grep", "list", "write"}:
+        if tool in {"read", "grep", "list", "write", "edit"}:
             result = await self._file(tool, data)
             if not self.ctx.get("workspace_used"):
                 with self.db.tx(write=True) as c:
@@ -301,6 +304,21 @@ class Broker:
                 }
             return {"task_id": work["id"], "state": work["state"]}
 
+    def _seen(self, path: str, start: int, end: int) -> bool:
+        """Only count character ranges actually returned through read to this run."""
+        for left, right in sorted(self.windows.get(path, [])):
+            if left > start:
+                break
+            start = max(start, right)
+            if start >= end:
+                return True
+        return False
+
+    def _forget_file(self, path: str) -> None:
+        self.baselines.pop(path, None)
+        self.windows.pop(path, None)
+        self.file_ends.pop(path, None)
+
     async def _file(self, tool: str, data: Row) -> Row | list:
         require(self.agent["access"] != "none", "此 Agent 未获工作区访问权限", 403)
         with self.db.tx() as c:
@@ -316,24 +334,46 @@ class Broker:
             offset = data.get("offset", 0)
             require(type(offset) is int, "文件偏移量必须为整数")
             info = await asyncio.to_thread(workspace.read_file, root, path, offset=offset)
-            if offset == 0:
-                self.baselines[path] = info["sha256"]
-            elif path in self.baselines and self.baselines[path] != info["sha256"]:
-                del self.baselines[path]
-                raise ValueError("分页读取时文件已变化，请从 offset=0 重新读取再处理冲突")
+            if path in self.baselines and self.baselines[path] != info["sha256"]:
+                self._forget_file(path)
+                if offset:
+                    raise ValueError("分页读取时文件已变化，请从 offset=0 重新读取再处理冲突")
+            self.baselines[path] = info["sha256"]
             if len(info["text"]) > MAX_TOOL_CHARS:
                 info.update(
                     text=info["text"][:MAX_TOOL_CHARS],
                     next_offset=offset + MAX_TOOL_CHARS,
                     truncated=True,
                 )
+            self.windows.setdefault(path, []).append((offset, info["next_offset"]))
+            if not info["truncated"]:
+                self.file_ends[path] = info["next_offset"]
             return info
         require(self.agent["access"] == "review", "此 Agent 只有读取权限", 403)
-        draft = await asyncio.to_thread(
-            workspace.draft_write, root, path, string(data, "text", limit=180000)
-        )
-        if draft["base_sha256"]:
-            require(path in self.baselines, "请先 read 读取已有文件，再申请替换")
+        if tool == "edit":
+            require(path in self.baselines, "请先 read 读取要修改的片段")
+            draft = await asyncio.to_thread(
+                workspace.draft_edit,
+                root,
+                path,
+                string(data, "old"),
+                string(data, "new", limit=150000),
+                self.baselines[path],
+            )
+            require(
+                self._seen(path, draft["edit_start"], draft["edit_end"]),
+                "edit 原文位于尚未读取的区间，请先使用 read 获取该段",
+            )
+        else:
+            draft = await asyncio.to_thread(
+                workspace.draft_write, root, path, string(data, "text", limit=180000)
+            )
+            if draft["base_sha256"]:
+                require(path in self.baselines, "请先 read 读取已有文件，再申请替换")
+                require(
+                    path in self.file_ends and self._seen(path, 0, self.file_ends[path]),
+                    "整文件替换前请先 read 所有页面。局部改动可使用 edit 仅替换已读片段。",
+                )
         if path in self.baselines:
             require(
                 self.baselines[path] == draft["base_sha256"], "读取后文件已变化，请重新读取并处理冲突"
@@ -341,7 +381,10 @@ class Broker:
         if not draft["diff"]:
             return {"path": path, "status": "unchanged"}
         draft["restricted"] = self.ctx["restricted"]
+        signature = "revision:" + digest(encode([path, draft["base_sha256"], draft["text"]]))
+        require(signature not in self.actions, "本轮已处理了相同的文件提案，请勿重复提交")
+        self.actions.add(signature)
         result = await self.engine.approval(self.run, draft)
         if result.get("sha256"):
-            self.baselines[path] = result["sha256"]
+            self._forget_file(path)
         return result

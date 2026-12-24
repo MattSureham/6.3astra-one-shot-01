@@ -121,6 +121,7 @@ export const labels: Record<string, string> = {
   read: '读取文件',
   grep: '搜索文件',
   write: '写入提案',
+  edit: '局部修改',
   search: '检索项目',
   remember: '记录知识',
   delegate: '委派任务',

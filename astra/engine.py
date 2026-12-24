@@ -290,7 +290,8 @@ class Engine:
             run = get(c, "runs", pid, item["run_id"])
             require(item["state"] == "applying" and run["state"] == "waiting", "审批状态已变化", 409)
             draft = json.loads(item["payload"])
-            root = project(c, pid, writable=True)["root"]
+            current = project(c, pid, writable=True)
+            root = current["root"]
             memory.expire(c, pid)
             changed = stale_refs(c, pid, runs.dependencies(json.loads(run["context"])))
             state, result = "rejected", {"ok": False, "error": "用户拒绝写入。不要重新提交同一修改。"}
@@ -302,6 +303,15 @@ class Engine:
                         root, draft["path"], draft["text"], draft["base_sha256"]
                     )
                     state, result = "approved", {"ok": True, "file": file}
+                    # Make new files visible to subsequent agents immediately.
+                    # Keep the critical section free of directory enumeration.
+                    first, slash, _ = draft["path"].partition("/")
+                    entry = first + slash
+                    index = [entry, *(p for p in current["files"] if p != entry)][:80]
+                    c.execute(
+                        "UPDATE projects SET files=?,updated_at=? WHERE id=?",
+                        (encode(index), now(), pid),
+                    )
                 except (OSError, ValueError) as exc:
                     state = "conflict" if isinstance(exc, workspace.WorkspaceConflict) else "failed"
                     result = {"ok": False, "error": str(exc)}

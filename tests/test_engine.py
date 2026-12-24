@@ -210,3 +210,78 @@ async def test_parallelism_busy_and_stop(monkeypatch, db, team):
             trace = runs.trace(c, pid, w["id"])
             assert trace["state"] == "interrupted" and trace["calls"][0]["output"] == "partial"
     await engine.shutdown()
+
+
+@pytest.mark.parametrize("outcome", ["approved", "rejected", "conflict"])
+async def test_review_partial_file_edit_preserves_unseen_bytes(monkeypatch, db, team, outcome):
+    pid, a, _, s, _ = team
+    engine = Engine(db, "http://127.0.0.1:1")
+    name = "draft.txt"
+    previous, replacement, tail = [secrets.token_hex(8) for _ in range(3)]
+    initial = f"first={previous}\r\n" + ("后文" * 10000) + tail + "\r\n"
+    scripted(
+        monkeypatch,
+        [
+            {"tool": "read", "path": name},
+            {"tool": "edit", "path": name, "old": previous, "new": replacement},
+            "finished",
+        ],
+    )
+    with db.tx(write=True) as c:
+        c.execute("UPDATE agents SET access='review' WHERE id=?", (a["id"],))
+        file = Path(project(c, pid)["root"]) / name
+        file.write_bytes(initial.encode())
+        row = runs.queue(c, pid, s["id"], "revise only a small part")
+    worker = engine.launch(row)
+    pending = await until(db, pid, row["id"], "waiting")
+    approval = pending["approvals"][0]
+    assert file.read_bytes() == initial.encode()
+    assert tail not in pending["calls"][-1]["prompt"]
+    assert previous in approval["payload"]["diff"] and replacement in approval["payload"]["diff"]
+    expected = initial
+    if outcome == "conflict":
+        expected = initial + secrets.token_hex(6)
+        file.write_bytes(expected.encode())
+    elif outcome == "approved":
+        expected = initial.replace(previous, replacement)
+    result = await engine.decide(pid, approval["id"], outcome != "rejected")
+    await worker
+    assert result["state"] == outcome
+    assert file.read_bytes() == expected.encode()
+    with db.tx() as c:
+        trace = runs.trace(c, pid, row["id"])
+        assert tail not in trace["calls"][-1]["prompt"]
+        assert (name in project(c, pid)["files"]) == (outcome == "approved")
+    await engine.shutdown()
+
+
+async def test_block_partial_whole_file_write_and_unread_edit(db, team):
+    pid, a, _, s, _ = team
+    engine = Engine(db, "http://127.0.0.1:1")
+    with db.tx(write=True) as c:
+        c.execute("UPDATE agents SET access='review' WHERE id=?", (a["id"],))
+        file = Path(project(c, pid)["root"]) / "module.txt"
+        file.write_text("start" + "x" * 22000 + "tail")
+        row = runs.queue(c, pid, s["id"], "page")
+        run, agent, ctx, _, _ = runs.start(c, pid, row["id"])
+    broker = Broker(engine, run, agent, ctx)
+    query = {"tool": "read", "path": file.name}
+    whole = {"tool": "write", "path": file.name, "text": "truncated"}
+    edit = {"tool": "edit", "path": file.name, "old": "tail", "new": "finished"}
+    assert not (await broker.invoke(edit))["ok"]
+    page = await broker.invoke(query)
+    assert page["ok"] and page["result"]["truncated"]
+    assert not (await broker.invoke(whole))["ok"]
+    assert not (await broker.invoke(edit))["ok"]
+    assert not (await broker.invoke({**edit, "old": "xx"}))["ok"]
+    # A gap of one character still prevents a full replacement.
+    end = page["result"]["next_offset"]
+    assert (await broker.invoke({**query, "offset": end + 1}))["ok"]
+    assert not (await broker.invoke(whole))["ok"]
+    assert (await broker.invoke({**query, "offset": end}))["ok"]
+    assert broker._seen(file.name, 0, len(file.read_text()))
+    assert (await broker.invoke({**whole, "text": file.read_text()}))["result"]["status"] == "unchanged"
+    file.write_text("new")
+    assert not (await broker.invoke(edit))["ok"]
+    assert file.read_text() == "new"
+    await engine.shutdown()

@@ -72,6 +72,9 @@ def build_prompt(agent: Row, ctx: Row, request: str, feedback: list[Row]) -> str
         tools += ['{"tool":"send","agent":"name","text":"message"}']
         if agent["orchestrator"] and not ctx["restricted"]:
             tools += ['{"tool":"delegate","agent":"name","title":"title","text":"task"}']
+    glossary_hint = ""
+    if any(item.get("aliases") for item in ctx.get("items", [])):
+        glossary_hint = "In a glossary record, the term and its aliases are different names for the same entity. When the request uses an alias, look for the corresponding term in other evidence.\n"
     header = f"""Astra project agent: {agent["name"]} ({agent["role"]}).
 {agent["instructions"]}
 Answer the CURRENT REQUEST directly in its language. The tools below are real. Astra executes your tool request locally and sends you the result. To use one, output ONLY a single JSON object exactly as specified below. Do not simulate results or use native CLI tools. Once all requested steps are complete, give your final answer. Never claim actions without a successful result.
@@ -80,7 +83,7 @@ Available tools:
 {chr(10).join(tools)}
 Use remember for durable new knowledge when asked or when a new decision emerges. Only users can confirm facts. Read existing files before changes. Prefer edit for small changes. All file changes require approval. Delegate starts a separate session and returns its result. Do not repeat a successful tool call.
 Team: {encode([{"name": a["name"], "role": a["role"]} for a in ctx["team"]])}
-PROJECT EVIDENCE (JSON lines, most relevant first)
+{glossary_hint}PROJECT EVIDENCE (JSON lines, most relevant first)
 {ctx["rendered"] or "(none)"}
 END EVIDENCE
 CURRENT REQUEST

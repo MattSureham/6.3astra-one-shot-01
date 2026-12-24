@@ -306,8 +306,6 @@ def _line(r: Row, text: str) -> str:
             "unverified": "待核实",
         }[r["kind"]]
         title = f"{label} v{r['version']} · {r['title']}"
-        if names := r["metadata"].get("aliases"):
-            title += " · 别名 " + "、".join(names)
     elif r["type"] == "task":
         title = f"任务 {r['task_state']} · {r['title']}"
     elif r["type"] == "workspace":
@@ -316,7 +314,10 @@ def _line(r: Row, text: str) -> str:
         title = ("导入记录" if r["imported"] else "对话") + " · " + r["role"]
     if r.get("agent_name"):
         title += " · " + r["agent_name"]
-    return encode({"source": r["id"], "label": title, "content": text})
+    line = {"source": r["id"], "label": title, "content": text}
+    if r["type"] == "memory" and (aliases := r.get("metadata", {}).get("aliases")):
+        line.update(term=r["title"], aliases=aliases)
+    return encode(line)
 
 
 def budget_rows(

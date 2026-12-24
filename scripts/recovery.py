@@ -6,6 +6,7 @@ empty workspace it creates. No credentials, external model or daemon address.
 
 import argparse
 import hashlib
+import io
 import json
 import os
 import platform
@@ -18,6 +19,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import zipfile
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -128,12 +130,46 @@ def boot_port():
         return sock.getsockname()[1]
 
 
+def package_hash(source):
+    files = {
+        str(path.relative_to(source)): digest(path.read_bytes())
+        for path in source.rglob("*")
+        if path.suffix in (".py", ".sql")
+    }
+    return digest(files)
+
+
+def backend_snapshot(directory, tree):
+    """Pin all daemon launches to one commit, even while the checkout changes."""
+    source = directory / "source" / "astra"
+    source.mkdir(parents=True)
+    if tree:
+        require(re.fullmatch("[a-f0-9]{40,64}", tree), "invalid backend tree")
+        archive = subprocess.check_output(
+            ["git", "-C", str(ROOT), "archive", "--format=zip", tree], timeout=10
+        )
+        with zipfile.ZipFile(io.BytesIO(archive)) as files:
+            for name in files.namelist():
+                if name.endswith((".py", ".sql")):
+                    files.extract(name, source)
+    else:
+        for path in (ROOT / "astra").rglob("*"):
+            if path.suffix in (".py", ".sql"):
+                target = source / path.relative_to(ROOT / "astra")
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(path, target)
+    require((source / "__main__.py").is_file(), "incomplete backend source")
+    return source
+
+
 class Trial:
     def __init__(self, directory, report, url):
         self.tmp, self.report, self.url = directory, report, url
         self.model = report["model"]
         self.cases = report["cases"]
         self.prefix = ""
+        self.source = backend_snapshot(directory, report["backend"])
+        report["source_sha256"] = package_hash(self.source)
 
     @contextmanager
     def daemon(self, timeout=LIMIT):
@@ -163,11 +199,23 @@ class Trial:
                 "--ollama-url",
                 self.url,
             ]
+            source_hash = package_hash(self.source)
             p = subprocess.Popen(
-                command, cwd=ROOT, env=env, stderr=output, stdout=output, start_new_session=True
+                command,
+                cwd=self.source.parent,
+                env=env,
+                stderr=output,
+                stdout=output,
+                start_new_session=True,
             )
             self.proc, self.http = p, api
-            boot = {"pid": p.pid, "port": port, "timeout": timeout, "at": now()}
+            boot = {
+                "pid": p.pid,
+                "port": port,
+                "timeout": timeout,
+                "at": now(),
+                "source_sha256": source_hash,
+            }
             self.report["boots"].append(boot)
             try:
                 # Do not send even a single request unless our own server won the bind.
@@ -195,7 +243,11 @@ class Trial:
         available = {r["id"]: r for r in self.get("/api/runtimes")}
         runtime = available["claude"]
         require(runtime["available"] and self.model in runtime["models"], "missing Claude or local tag")
+        tags = httpx.get(self.url + "/api/tags", trust_env=False).raise_for_status().json()["models"]
+        tag = next(t for t in tags if t["name"] == self.model)
+        require(not tag.get("remote_model") and not tag.get("remote_host"), "expected local weights")
         self.report.update(
+            weights=tag["digest"],
             claude=runtime["version"],
             ollama=available["ollama"]["version"],
         )
@@ -391,6 +443,237 @@ def sessions(trace):
     ]
 
 
+def check_restarts(report, check):
+    boots = report["boots"]
+    if report.get("schema", 1) >= 2:
+        check("boot.source", all(b["source_sha256"] == report["source_sha256"] for b in boots))
+        check("boot.model", re.fullmatch("[a-f0-9]{64}", report["weights"]))
+    check("boot.count", len(boots) == 4 and len({b["pid"] for b in boots}) == 4)
+    check("boot.recovered", [b["health"]["recovered"] for b in boots] == [0, 0, 2, 0])
+    check("boot.kill", boots[1]["exit"] == -signal.SIGKILL)
+    pre, restored, idle, done, final = (
+        report[k] for k in ("pre_crash", "restored", "idle", "done", "final")
+    )
+    for key in ("cursor", "files", "sha256", "approvals", "tasks", "memory", "sessions"):
+        check("idle." + key, restored[key] == idle[key])
+        check("restart." + key, done[key] == final[key])
+    check("workspace.empty", not any(s["files"] for s in [pre, restored, idle]))
+    check("approval.blocked", report["old_approval"]["status"] == 409)
+    check("approval.pending", len(pre["approvals"]) == 1 and not restored["approvals"])
+    write = report["write"]
+    check(
+        "approval.file",
+        done["files"] == [write["path"]] and done["sha256"] == digest(write["text"].encode()),
+    )
+    events = report["events"]
+    if report.get("schema", 1) >= 2:
+        check("event.count", len(events) == final["cursor"])
+        check("memory.side_effects", pre["memory"] == final["memory"])
+    check("event.cursor", events[-1]["seq"] == final["cursor"])
+    check("event.order", [e["seq"] for e in events] == sorted({e["seq"] for e in events}))
+    check(
+        "event.idle",
+        all(
+            e["kind"] in ("delta", "run.interrupted", "task.changed")
+            for e in events
+            if pre["cursor"] < e["seq"] <= idle["cursor"]
+        ),
+    )
+    check("event.writes", sum(e["kind"] == "approval.approved" for e in events) == 1)
+
+
+def check_fault(report, name, case, check):
+    boots, memory = report["boots"], case["memory"]
+    before, tr, result = case["before"], case["finish"], case["result"]
+    proc = case["process"]
+    check(
+        name + ".owned",
+        proc["daemon"] == boots[int(name != "timeout")]["pid"]
+        and proc["guard"] == proc["group"]
+        and proc["cwd"]
+        and proc["guard"] != proc["cli"]
+        and case["gone"],
+    )
+    check(
+        name + ".active",
+        before["state"] == "running" and (name == "timeout" or bool(before["calls"][0]["output"])),
+    )
+    check(
+        name + ".fault",
+        case["fault"]
+        == {
+            "timeout": "SIGSTOP",
+            "exit": "SIGKILL",
+            "crash": "daemon SIGKILL",
+            "stop": "HTTP stop",
+        }[name],
+    )
+    if report.get("schema", 1) >= 2:
+        check(
+            name + ".no_tools",
+            not any(e["kind"] == "tool.request" for e in result["events"]),
+        )
+    check(
+        name + ".code",
+        memory["text"] not in case["request"]["text"]
+        and result["calls"][-1]["output"].strip() == memory["text"],
+    )
+    if name == "timeout":
+        check(name + ".reason", f"超过 {boots[0]['timeout']} 秒" in tr["error"])
+    if name == "exit":
+        check(name + ".reason", "退出码 137" in tr["error"])
+    if name == "stop":
+        check(
+            name + ".reason",
+            case["stop"] == {"ok": True} and any(e["kind"] == "run.stopping" for e in tr["events"]),
+        )
+
+
+def check_approval(report, case, check):
+    write, pre, done = report["write"], report["pre_crash"], report["done"]
+    before, tr, result = case["before"], case["finish"], case["result"]
+    original, cancelled = before["approvals"][0], tr["approvals"][0]
+    proposed = case["new_proposal"]["approvals"][0]
+    approved = result["approvals"][0]
+    check(
+        "pending.cancel",
+        original["state"] == "pending"
+        and cancelled["state"] == "cancelled"
+        and original["id"] == cancelled["id"] == pre["approvals"][0]["id"],
+    )
+    check(
+        "pending.renew",
+        original["id"] != proposed["id"] == approved["id"]
+        and proposed["state"] == "pending"
+        and approved["state"] == case["decision"]["state"] == "approved",
+    )
+    check(
+        "pending.proposal",
+        original["payload"] == cancelled["payload"] == proposed["payload"] == approved["payload"]
+        and select(original["payload"], "text", "path") == select(write, "text", "path"),
+    )
+    check(
+        "pending.request",
+        all(
+            [e["data"] for e in t["events"] if e["kind"] == "tool.request"] == [write]
+            for t in [tr, result]
+        ),
+    )
+    check(
+        "pending.result",
+        any(
+            e["kind"] == "tool.result"
+            and e["data"]["ok"]
+            and e["data"]["result"]["sha256"] == done["sha256"]
+            for e in result["events"]
+        ),
+    )
+
+
+def check_case(report, name, case, check):
+    pre, restored, done, final = (report[k] for k in ("pre_crash", "restored", "done", "final"))
+    task, memory = case["task"], case["memory"]
+    tid, sid = task["id"], task["session_id"]
+    before, tr, result = case["before"], case["finish"], case["result"]
+    old, new = tr["id"], result["id"]
+    target = "failed" if name in ("timeout", "exit") else "interrupted"
+    running = {"pending": "waiting", "crash": "running"}.get(name, target)
+    check(
+        name + ".before",
+        pre["tasks"][tid]["state"] == running and pre["sessions"][sid]["state"] == running,
+    )
+    check(
+        name + ".restored",
+        restored["tasks"][tid]["state"] == target
+        and restored["sessions"][sid]["last_run_id"] == old
+        and restored["sessions"][sid]["state"] == target,
+    )
+    check(
+        name + ".input",
+        task["run"]["id"] == before["id"] == old
+        and tr["state"] == target
+        and tr["error"]
+        and not tr["output_id"],
+    )
+    check(
+        name + ".calls",
+        len(tr["calls"]) == len(before["calls"]) == 1 and sessions(before) == sessions(tr),
+    )
+    check(
+        name + ".preserved",
+        tr["events"][: len(before["events"])] == before["events"]
+        and tr["calls"][0]["id"] == before["calls"][0]["id"]
+        and tr["calls"][0]["prompt"] == before["calls"][0]["prompt"]
+        and tr["calls"][0]["output"].startswith(before["calls"][0]["output"]),
+    )
+    check(
+        name + ".sha256",
+        case["restored_sha256"] == digest(tr) and case["final_sha256"] == [digest(tr), digest(result)],
+    )
+    for state in [pre, restored, final]:
+        check(
+            name + ".memory",
+            select(memory, "id", "text", "version", "state", "digest", "audience") in state["memory"]
+            and memory["state"] == "active",
+        )
+    if name == "pending":
+        check_approval(report, case, check)
+    else:
+        check_fault(report, name, case, check)
+    check(
+        name + ".retry",
+        old == result["retry_of"] == case["request"]["retry_of"]
+        and new == case["retry"]["id"] != old
+        and result["state"] == "completed"
+        and result["output_id"],
+    )
+    check(
+        name + ".done",
+        done["tasks"][tid]
+        == {
+            "state": "done",
+            "result_id": result["output_id"],
+            "result": result["calls"][-1]["output"].strip(),
+        }
+        and done["sessions"][sid]["last_run_id"] == new
+        and done["sessions"][sid]["message_count"] == 3,
+    )
+
+
+def check_calls(report, name, case, trace, check):
+    memory, task = case["memory"], case["task"]
+    tid, sid, aid = task["id"], task["session_id"], task["agent_id"]
+    log = [e for e in report["events"] if e["run_id"] == trace["id"]]
+    check(name + ".log", [e for e in log if e["kind"] != "delta"] == trace["events"])
+    check(
+        name + ".cli",
+        len(sessions(trace)) == len(trace["calls"]) > 0
+        and trace["runtime"] == "claude"
+        and trace["provider"] == "local"
+        and trace["model"] == report["model"],
+    )
+    check(
+        name + ".links",
+        trace["agent_id"] == aid
+        and trace["session_id"] == sid
+        and trace["task_id"] == tid
+        and trace["project_id"] == report["project"]["id"],
+    )
+    check(
+        name + ".context",
+        memory["id"] in trace["context"]["dependencies"]
+        and memory["text"] in trace["context"]["rendered"],
+    )
+    for call in trace["calls"]:
+        visible = "".join(
+            e["data"]["text"] for e in log if e["kind"] == "delta" and e["data"]["call_id"] == call["id"]
+        )
+        check(
+            name + ".history",
+            call["ended_at"] and memory["text"] in call["prompt"] and call["output"] == visible,
+        )
+
+
 def assess(report):
     """Recompute the gates from retained HTTP responses and process observations."""
     failed = []
@@ -402,224 +685,20 @@ def assess(report):
     if report.get("error"):
         failed.append("capture")
     try:
-        boots = report["boots"]
-        check("boot.count", len(boots) == 4 and len({b["pid"] for b in boots}) == 4)
-        check("boot.recovered", [b["health"]["recovered"] for b in boots] == [0, 0, 2, 0])
-        check("boot.kill", boots[1]["exit"] == -signal.SIGKILL)
-        pre, restored, idle, done, final = (
-            report[k] for k in ("pre_crash", "restored", "idle", "done", "final")
-        )
-        for key in ("cursor", "files", "sha256", "approvals", "tasks", "memory", "sessions"):
-            check("idle." + key, restored[key] == idle[key])
-            check("restart." + key, done[key] == final[key])
-        check("workspace.empty", not any(s["files"] for s in [pre, restored, idle]))
-        check("approval.blocked", report["old_approval"]["status"] == 409)
-        check("approval.pending", len(pre["approvals"]) == 1 and not restored["approvals"])
-        write = report["write"]
-        check(
-            "approval.file",
-            done["files"] == [write["path"]] and done["sha256"] == digest(write["text"].encode()),
-        )
+        check_restarts(report, check)
         events = report["events"]
-        check("event.cursor", events[-1]["seq"] == final["cursor"])
-        check("event.order", [e["seq"] for e in events] == sorted({e["seq"] for e in events}))
-        check(
-            "event.idle",
-            all(
-                e["kind"] in ("delta", "run.interrupted", "task.changed")
-                for e in events
-                if pre["cursor"] < e["seq"] <= idle["cursor"]
-            ),
-        )
-        check("event.writes", sum(e["kind"] == "approval.approved" for e in events) == 1)
         calls, native, runs, agents, sessions_seen = [], [], [], set(), set()
         check("cases", set(report["cases"]) == set(CASE_NAMES))
         for name in CASE_NAMES:
             case = report["cases"][name]
-            task, memory = case["task"], case["memory"]
-            tid, sid, aid = task["id"], task["session_id"], task["agent_id"]
-            agents.add(aid)
-            sessions_seen.add(sid)
-            before, tr, result = case["before"], case["finish"], case["result"]
-            old, new = tr["id"], result["id"]
-            target = "failed" if name in ("timeout", "exit") else "interrupted"
-            running = {"pending": "waiting", "crash": "running"}.get(name, target)
-            check(
-                name + ".before",
-                pre["tasks"][tid]["state"] == running and pre["sessions"][sid]["state"] == running,
-            )
-            check(
-                name + ".restored",
-                restored["tasks"][tid]["state"] == target
-                and restored["sessions"][sid]["last_run_id"] == old
-                and restored["sessions"][sid]["state"] == target,
-            )
-            check(
-                name + ".input",
-                task["run"]["id"] == before["id"] == old
-                and tr["state"] == target
-                and tr["error"]
-                and not tr["output_id"],
-            )
-            check(
-                name + ".calls",
-                len(tr["calls"]) == len(before["calls"]) == 1 and sessions(before) == sessions(tr),
-            )
-            check(
-                name + ".preserved",
-                tr["events"][: len(before["events"])] == before["events"]
-                and tr["calls"][0]["id"] == before["calls"][0]["id"]
-                and tr["calls"][0]["prompt"] == before["calls"][0]["prompt"]
-                and tr["calls"][0]["output"].startswith(before["calls"][0]["output"]),
-            )
-            check(
-                name + ".sha256",
-                case["restored_sha256"] == digest(tr)
-                and case["final_sha256"] == [digest(tr), digest(result)],
-            )
-            for state in [pre, restored, final]:
-                check(
-                    name + ".memory",
-                    select(memory, "id", "text", "version", "state", "digest", "audience")
-                    in state["memory"]
-                    and memory["state"] == "active",
-                )
-            if name != "pending":
-                proc = case["process"]
-                check(
-                    name + ".owned",
-                    proc["daemon"] == boots[int(name != "timeout")]["pid"]
-                    and proc["guard"] == proc["group"]
-                    and proc["cwd"]
-                    and proc["guard"] != proc["cli"]
-                    and case["gone"],
-                )
-                check(
-                    name + ".active",
-                    before["state"] == "running"
-                    and (name == "timeout" or bool(before["calls"][0]["output"])),
-                )
-                check(
-                    name + ".fault",
-                    case["fault"]
-                    == {
-                        "timeout": "SIGSTOP",
-                        "exit": "SIGKILL",
-                        "crash": "daemon SIGKILL",
-                        "stop": "HTTP stop",
-                    }[name],
-                )
-                check(
-                    name + ".code",
-                    memory["text"] not in case["request"]["text"]
-                    and result["calls"][-1]["output"].strip() == memory["text"],
-                )
-            if name == "timeout":
-                check(name + ".reason", f"超过 {boots[0]['timeout']} 秒" in tr["error"])
-            if name == "exit":
-                check(name + ".reason", "退出码 137" in tr["error"])
-            if name == "stop":
-                check(
-                    name + ".reason",
-                    case["stop"] == {"ok": True}
-                    and any(e["kind"] == "run.stopping" for e in tr["events"]),
-                )
-            if name == "pending":
-                original, cancelled = before["approvals"][0], tr["approvals"][0]
-                proposed = case["new_proposal"]["approvals"][0]
-                approved = result["approvals"][0]
-                check(
-                    "pending.cancel",
-                    original["state"] == "pending"
-                    and cancelled["state"] == "cancelled"
-                    and original["id"] == cancelled["id"] == pre["approvals"][0]["id"],
-                )
-                check(
-                    "pending.renew",
-                    original["id"] != proposed["id"] == approved["id"]
-                    and proposed["state"] == "pending"
-                    and approved["state"] == case["decision"]["state"] == "approved",
-                )
-                check(
-                    "pending.proposal",
-                    original["payload"]
-                    == cancelled["payload"]
-                    == proposed["payload"]
-                    == approved["payload"]
-                    and select(original["payload"], "text", "path") == select(write, "text", "path"),
-                )
-                check(
-                    "pending.request",
-                    all(
-                        [e["data"] for e in t["events"] if e["kind"] == "tool.request"] == [write]
-                        for t in [tr, result]
-                    ),
-                )
-                check(
-                    "pending.result",
-                    any(
-                        e["kind"] == "tool.result"
-                        and e["data"]["ok"]
-                        and e["data"]["result"]["sha256"] == done["sha256"]
-                        for e in result["events"]
-                    ),
-                )
-            check(
-                name + ".retry",
-                old == result["retry_of"] == case["request"]["retry_of"]
-                and new == case["retry"]["id"] != old
-                and result["state"] == "completed"
-                and result["output_id"],
-            )
-            check(
-                name + ".done",
-                done["tasks"][tid]
-                == {
-                    "state": "done",
-                    "result_id": result["output_id"],
-                    "result": result["calls"][-1]["output"].strip(),
-                }
-                and done["sessions"][sid]["last_run_id"] == new
-                and done["sessions"][sid]["message_count"] == 3,
-            )
-            for trace in (tr, result):
-                rid = trace["id"]
-                runs.append(rid)
+            check_case(report, name, case, check)
+            agents.add(case["task"]["agent_id"])
+            sessions_seen.add(case["task"]["session_id"])
+            for trace in (case["finish"], case["result"]):
+                check_calls(report, name, case, trace, check)
+                runs.append(trace["id"])
                 native.extend(sessions(trace))
-                log = [e for e in events if e["run_id"] == rid]
-                check(name + ".log", [e for e in log if e["kind"] != "delta"] == trace["events"])
-                check(
-                    name + ".cli",
-                    len(sessions(trace)) == len(trace["calls"]) > 0
-                    and trace["runtime"] == "claude"
-                    and trace["provider"] == "local"
-                    and trace["model"] == report["model"],
-                )
-                check(
-                    name + ".links",
-                    trace["agent_id"] == aid
-                    and trace["session_id"] == sid
-                    and trace["task_id"] == tid
-                    and trace["project_id"] == report["project"]["id"],
-                )
-                check(
-                    name + ".context",
-                    memory["id"] in trace["context"]["dependencies"]
-                    and memory["text"] in trace["context"]["rendered"],
-                )
-                for call in trace["calls"]:
-                    calls.append(call["id"])
-                    visible = "".join(
-                        e["data"]["text"]
-                        for e in log
-                        if e["kind"] == "delta" and e["data"]["call_id"] == call["id"]
-                    )
-                    check(
-                        name + ".history",
-                        call["ended_at"]
-                        and memory["text"] in call["prompt"]
-                        and call["output"] == visible,
-                    )
+                calls.extend(call["id"] for call in trace["calls"])
         check("distinct", len(agents) == len(sessions_seen) == 5 and len(native) == len(set(native)))
         check(
             "no_replay.runs",
@@ -636,7 +715,7 @@ def assess(report):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--model", choices=("qwen3.5:2b", "qwen3.5:9b"), default="qwen3.5:2b")
+    parser.add_argument("--model", choices=("qwen3.5:2b", "qwen3.5:9b"), default="qwen3.5:9b")
     parser.add_argument("--ollama-url", default=os.getenv("ASTRA_OLLAMA_URL", "http://127.0.0.1:11434"))
     parser.add_argument("--output", type=Path, default=ROOT / ".lab/recovery/results")
     args = parser.parse_args()
@@ -648,6 +727,7 @@ def main():
     os.umask(0o077)
     args.output.mkdir(parents=True, exist_ok=True)
     report = {
+        "schema": 2,
         "id": secrets.token_hex(8),
         "started": now(),
         "model": args.model,
@@ -657,7 +737,9 @@ def main():
             platform.machine(),
             platform.python_version(),
         ],
-        "backend": program("git", "-C", str(ROOT), "rev-parse", "HEAD:astra"),
+        "backend": program("git", "-C", str(ROOT), "rev-parse", "--verify", "HEAD:astra")
+        if shutil.which("git")
+        else "",
         "boots": [],
         "cases": {},
     }

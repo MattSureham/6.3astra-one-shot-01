@@ -97,3 +97,33 @@ def test_reject_hidden_replay(passed):
     event = next(e for e in passed["events"] if e["kind"] == "call.started")
     passed["events"].append(event)
     assert "no_replay.calls" in assess(passed)
+
+
+def test_source_manifest_detects_mutation(tmp_path):
+    from scripts.recovery import backend_snapshot, package_hash
+
+    local = backend_snapshot(tmp_path, "")
+    original = package_hash(local)
+    (local / "protocol.py").write_text("# changed\n", encoding="utf-8")
+    assert original != package_hash(local)
+    with pytest.raises(RuntimeError, match="invalid backend tree"):
+        backend_snapshot(tmp_path / "other", "--help")
+
+
+def test_locked_trial_proves_same_code_and_no_extra_actions(passed):
+    assert passed["schema"] == 2
+    assert re.fullmatch(r"[0-9a-f]{64}", passed["source_sha256"])
+    assert {b["source_sha256"] for b in passed["boots"]} == {passed["source_sha256"]}
+    assert passed["pre_crash"]["memory"] == passed["final"]["memory"]
+    assert [e["data"]["tool"] for e in passed["events"] if e["kind"] == "tool.request"] == [
+        "write",
+        "write",
+    ]
+    assert len([e for e in passed["events"] if e["kind"] == "tool.result"]) == 1
+    passed["boots"][2]["source_sha256"] = "changed"
+    assert "boot.source" in assess(passed)
+
+
+def test_recovery_cannot_hide_extra_knowledge(passed):
+    passed["final"]["memory"].append(passed["final"]["memory"][0])
+    assert "memory.side_effects" in assess(passed)

@@ -69,7 +69,6 @@ def codex(req: RuntimeRequest, home: Path, env: dict) -> tuple[list[str], tuple[
         "--ephemeral",
         "--skip-git-repo-check",
         "--ignore-user-config",
-        "--ignore-rules",
         "--sandbox",
         "read-only",
         "--model",
@@ -165,8 +164,20 @@ def claude(req: RuntimeRequest, home: Path, env: dict) -> tuple[list[str], tuple
             "ANTHROPIC_BASE_URL",
             "CLAUDE_CODE_OAUTH_TOKEN",
         )
-        # Use CLI keychain credentials where supported. Prevent user/project hooks
-        # or plugins from running side effects on the way to a provider.
+        # An explicit CLAUDE_CONFIG_DIR also namespaces the Keychain entry.
+        # Keep HOME disposable. Only opt into the default Keychain namespace
+        # when the user selected configured mode without an auth override.
+        if not any(
+            env.get(key)
+            for key in (
+                "ANTHROPIC_API_KEY",
+                "ANTHROPIC_AUTH_TOKEN",
+                "CLAUDE_CODE_OAUTH_TOKEN",
+                "ANTHROPIC_BASE_URL",
+            )
+        ):
+            env.pop("CLAUDE_CONFIG_DIR")
+        # Prevent user and project hooks or plugins from running side effects.
         args.extend(
             ["--setting-sources", "", "--settings", '{"disableAllHooks":true,"autoMemoryEnabled":false}']
         )
@@ -214,6 +225,13 @@ def opencode(req: RuntimeRequest, home: Path, env: dict) -> tuple[list[str], tup
             "google": ("GOOGLE_GENERATIVE_AI_API_KEY", "GEMINI_API_KEY"),
         }
         inherit(env, *keys.get(provider, (f"{provider.upper().replace('-', '_')}_API_KEY",)))
+        if inline := os.environ.get("OPENCODE_AUTH_CONTENT"):
+            try:
+                auth = json.loads(inline)
+            except ValueError:
+                raise RuntimeError("OpenCode 认证环境变量格式错误") from None
+            if isinstance(auth, dict) and isinstance(auth.get(provider), dict):
+                env["OPENCODE_AUTH_CONTENT"] = json.dumps({provider: auth[provider]})
     config.update(model=model, small_model=model, enabled_providers=[provider])
     env["OPENCODE_CONFIG_CONTENT"] = json.dumps(config)
     return ["run", "--format", "json", "--pure", "--agent", "astra", "-m", model, "--title", "Astra"], ()

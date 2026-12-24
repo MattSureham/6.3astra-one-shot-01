@@ -164,12 +164,16 @@ def test_explicit_credentials_are_scoped_to_provider(req, monkeypatch):
     key = secrets.token_hex(10)
     monkeypatch.setenv("OPENAI_API_KEY", key)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "unrelated")
+    auth = {"openai": {"type": "api", "key": key}, "other": {"type": "api", "key": "unrelated"}}
+    monkeypatch.setenv("OPENCODE_AUTH_CONTENT", json.dumps(auth))
     env = commands.environment(req.cwd)
     args, _ = commands.opencode(
         replace(req, runtime="opencode", provider="configured", model="openai/custom"), req.cwd, env
     )
     assert env["OPENAI_API_KEY"] == key and key not in repr(args)
     assert "ANTHROPIC_API_KEY" not in env
+    assert json.loads(env["OPENCODE_AUTH_CONTENT"]) == {"openai": auth["openai"]}
+    assert req.prompt not in repr(req)
 
 
 def mock_provider(monkeypatch, rows):
@@ -327,3 +331,46 @@ async def test_huge_bad_json_line_does_not_hang(scripted_cli):
         with pytest.raises(RuntimeError, match="过大"):
             _ = [event async for event in stream(req)]
     assert_no_child_or_home(req.cwd)
+
+
+async def test_daemon_sigkill_does_not_orphan_cli(scripted_cli):
+    request = scripted_cli(
+        """
+child = subprocess.Popen([sys.executable, "-I", "-c", "import time; time.sleep(60)"])
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+sid = f"{os.getpid()}-{child.pid}"
+print(json.dumps({"type": "system", "subtype":"init", "session_id": sid}), flush=True)
+time.sleep(60)
+"""
+    )
+    runner = """
+import asyncio, sys
+from pathlib import Path
+from astra.runtimes import ADAPTERS, RuntimeRequest
+
+async def invoke():
+    req = RuntimeRequest("claude", "local", "synthetic", "test", Path(sys.argv[1]))
+    async for event in ADAPTERS["claude"].run(req):
+        print(event["session_id"], flush=True)
+
+asyncio.run(invoke())
+"""
+    daemon = await asyncio.create_subprocess_exec(
+        sys.executable, "-c", runner, str(request.cwd), stdout=asyncio.subprocess.PIPE
+    )
+    try:
+        async with asyncio.timeout(5):
+            line = await daemon.stdout.readline()
+            assert line
+            pids = [int(pid) for pid in line.split(b"-")]
+    finally:
+        if daemon.returncode is None:
+            daemon.kill()
+        await daemon.wait()
+    async with asyncio.timeout(5):
+        while True:
+            try:
+                assert_no_child_or_home(request.cwd, *pids)
+                break
+            except (AssertionError, pytest.fail.Exception):
+                await asyncio.sleep(0.1)

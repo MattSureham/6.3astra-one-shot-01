@@ -3,7 +3,7 @@
 import math
 import re
 from collections.abc import AsyncIterator, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 
@@ -12,7 +12,7 @@ class RuntimeRequest:
     runtime: str
     provider: str
     model: str
-    prompt: str
+    prompt: str = field(repr=False)
     cwd: Path
     timeout: float = 600
     ollama_url: str = "http://127.0.0.1:11434"

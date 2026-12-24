@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import signal
+import sys
 import tempfile
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager, suppress
@@ -103,7 +104,14 @@ def cli(
             args, writes = build(req, home, env)
             prefix = commands.sandbox(home, req.ollama_url if req.provider == "local" else None, writes)
             parser = protocol()
-            async with _spawn([*prefix, executable, *args], env, work) as proc:
+            guard = [
+                sys.executable,
+                "-I",
+                "-S",
+                str(Path(__file__).with_name("_supervise.py")),
+                str(os.getpid()),
+            ]
+            async with _spawn([*guard, *prefix, executable, *args], env, work) as proc:
                 # Send and receive concurrently so a long prompt cannot deadlock
                 # against a full progress output pipe.
                 writer = asyncio.create_task(_send(proc.stdin, req.prompt))

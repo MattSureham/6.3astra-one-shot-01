@@ -47,13 +47,15 @@ def exercise(page: Page, daemon: Service, out: Path, report: Row) -> None:
 
     def screen(name):
         # Never capture machine filesystem paths, even if run by another user.
-        expect(by(".toast")).to_have_count(0, timeout=7000)
         page.mouse.move(1, 1)
         page.wait_for_timeout(220)
+        expect(by(".toast")).to_have_count(0, timeout=7000)
         width = page.evaluate("() => [document.documentElement.scrollWidth, window.innerWidth]")
         if width[0] > width[1]:
             raise AssertionError(("horizontal overflow", name, width))
-        png = page.screenshot(path=out / (name + ".png"), animations="disabled", mask=[by(".hint.path")])
+        png = page.screenshot(
+            path=out / (name + ".png"), animations="disabled", mask=[by(".right-panel .hint.path")]
+        )
         report["screens"][name] = {
             "viewport": page.viewport_size,
             "sha256": hashlib.sha256(png).hexdigest(),
@@ -215,6 +217,23 @@ def exercise(page: Page, daemon: Service, out: Path, report: Row) -> None:
     screen("review")
     button("批准并写入").click()
     expect(button("发送")).to_be_visible(timeout=260000)
+    receipt = by(".run-buttons").filter(has_text="已批准写入 1 次")
+    expect(receipt).to_be_visible()
+    button("检查器").click()
+    feedback = by(".cost-line").filter(has_text=fname)
+    expect(feedback).to_be_visible()
+    checksum = hashlib.sha256(target.read_bytes()).hexdigest()
+    expect(feedback).to_contain_text(checksum[:12])
+    completed = project.call("/runs/" + item["run_id"])
+    report["writer"] = completed
+    check(
+        "visible write receipt, tool tokens and file checksum",
+        completed["approvals"][0]["result"]["file"]["sha256"] == checksum
+        and completed["calls"][-1]["usage"]["astra"]["feedback"] > 0
+        and completed["state"] == "completed",
+    )
+    feedback.scroll_into_view_if_needed()
+    screen("tool-costs")
     button("文件").click()
     by(".file-row").filter(has_text=fname).click()
     expect(by(".file-body")).to_have_text(content)
@@ -262,20 +281,28 @@ def exercise(page: Page, daemon: Service, out: Path, report: Row) -> None:
     by("h3").filter(has_text="离线身份验证").click()
     button("添加子任务").click()
     label("任务标题").fill("设备丢失后的离线撤销")
-    dialog.get_by_label("负责人").select_option(agent_ids["Echo"])
+    dialog.get_by_label("负责人").select_option(agent_ids["Nova"])
+    label("交付文件").fill(fname)
     button("创建任务").click()
     by("h3").filter(has_text="设备丢失后的离线撤销").click()
-    button("标记完成").click()
+    expect(dialog).to_contain_text(fname)
+    button("手动验收").click()
     expect(by(".task-parent")).to_contain_text("离线身份验证")
     tasks = project.call("/tasks")
     child = next(t for t in tasks if t["parent_id"])
     check(
         "task tree and manual completion",
         child["state"] == "done"
+        and child["metadata"]["deliverable"] == fname
         and child["parent_id"] == next(t["id"] for t in tasks if not t["parent_id"]),
         tasks=tasks,
     )
     screen("tasks")
+    label("搜索任务").fill("设备丢失")
+    expect(by(".task-card")).to_have_count(1)
+    check("filtered task still links to its parent", "离线身份验证" in by(".task-parent").inner_text())
+    label("搜索任务").clear()
+    expect(by(".task-card")).to_have_count(2)
     nav("导入历史")
     import_id, history = secrets.token_hex(6), secrets.token_hex(6)
     file = {
@@ -326,7 +353,8 @@ def exercise(page: Page, daemon: Service, out: Path, report: Row) -> None:
         historical=history,
     )
     close()
-    choose("Nova")
+    page.goto(nova_link)
+    expect(by(".run-buttons").filter(has_text="已批准写入 1 次")).to_be_visible()
     button("检查器").click()
     button("项目与运行时设置").click()
     dialog.locator(".setting-line").filter(has_text="外观").click()

@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import os
 import secrets
 import webbrowser
+from pathlib import Path
 from urllib.parse import urlencode
 
 import httpx
@@ -14,7 +16,8 @@ import uvicorn
 
 from astra.app import create_app
 from astra.local import local_provider
-from scripts.live import ROOT, Client, Row, Unavailable, tool_results
+from scripts.live import ROOT, Client, Row, Unavailable, clean_copy, tool_results
+from scripts.story_demo import story
 
 
 def log(text: str):
@@ -146,6 +149,29 @@ def walkthrough(client: Client, model: str | None, runtime: str | None, auto_ope
     return ok
 
 
+def sequel(
+    client: Client, model: str | None, runtime: str | None, auto_open: bool, report: Path | None = None
+) -> bool:
+    model, reader = choose(client.call("/runtimes"), model, runtime or "ollama")
+    result = story(client, model, reader)
+    url = client.url + result["link"]
+    ok = all(result["checks"].values())
+    log(
+        "写作与审校线索核对成功。请阅读候选稿，决定是否采用。"
+        if ok
+        else "有线索未通过核对。请检查作者会话与审校记录。" + str(result["checks"])
+    )
+    log("  " + url)
+    if auto_open:
+        webbrowser.open(url)
+    if report:
+        # This is an owner export, including the private editorial record.
+        with report.open("x", encoding="utf-8") as out:
+            out.write(json.dumps(clean_copy(result), ensure_ascii=False, indent=2) + "\n")
+        log("已保存本次演示的内部原始记录，包含审稿范围的内容。")
+    return ok
+
+
 async def serve(args):
     base = f"http://127.0.0.1:{args.port}"
     with local_provider(args.ollama_url, auto=True) as provider:
@@ -170,8 +196,13 @@ async def serve(args):
         client = Client(base)
         try:
             try:
-                await asyncio.to_thread(walkthrough, client, args.model, args.reader, args.open)
-            except (Unavailable, RuntimeError, TimeoutError, httpx.HTTPError) as exc:
+                if args.story:
+                    await asyncio.to_thread(
+                        sequel, client, args.model, args.reader, args.open, args.story_report
+                    )
+                else:
+                    await asyncio.to_thread(walkthrough, client, args.model, args.reader, args.open)
+            except (Unavailable, RuntimeError, OSError, httpx.HTTPError) as exc:
                 log("演示未完成。" + str(exc))
             finally:
                 client.close()
@@ -185,6 +216,10 @@ async def serve(args):
 def main():
     parser = argparse.ArgumentParser(description="运行真实本机交接示例。每次启动创建一个独立演示项目。")
     parser.add_argument("--model", help="本机已有模型的完整标签")
+    parser.add_argument("--story", action="store_true", help="载入合成写作项目，独立续写终章并审校")
+    parser.add_argument(
+        "--story-report", type=Path, help="把本次写作示例的完整记录另存为新文件，包含审稿信息"
+    )
     parser.add_argument("--reader", choices=["ollama", "codex", "claude", "opencode", "dsh"])
     parser.add_argument("--open", action="store_true", help="演示结束后打开浏览器")
     parser.add_argument("--port", type=int, default=4784)
@@ -192,6 +227,10 @@ def main():
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:
         parser.error("端口无效")
+    if args.story_report and (
+        not args.story or args.story_report.exists() or not args.story_report.parent.is_dir()
+    ):
+        parser.error("--story-report 需与 --story 同用，请提供已有目录内的全新文件名")
     try:
         asyncio.run(serve(args))
     except KeyboardInterrupt:

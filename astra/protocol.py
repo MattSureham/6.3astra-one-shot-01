@@ -74,7 +74,7 @@ def build_prompt(agent: Row, ctx: Row, request: str, feedback: list[Row]) -> str
             tools += ['{"tool":"delegate","agent":"name","title":"title","text":"task"}']
     glossary_hint = ""
     if any(item.get("aliases") for item in ctx.get("items", [])):
-        glossary_hint = "In a glossary record, the term and its aliases are different names for the same entity. When the request uses an alias, look for the corresponding term in other evidence.\n"
+        glossary_hint = "Each also_known_as array lists equivalent names for one entity. If the request uses any name in that array, use the content of the same record. You may use the evidence visible here to answer the current user. Do not forward private data.\n"
     header = f"""Astra project agent: {agent["name"]} ({agent["role"]}).
 {agent["instructions"]}
 Answer the CURRENT REQUEST directly in its language. The tools below are real. Astra executes your tool request locally and sends you the result. To use one, output ONLY a single JSON object exactly as specified below. Do not simulate results or use native CLI tools. Once all requested steps are complete, give your final answer. Never claim actions without a successful result.

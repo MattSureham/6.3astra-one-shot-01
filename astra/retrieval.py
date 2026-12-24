@@ -253,6 +253,9 @@ def agent_hits(
         if words:
             row["reasons"].append("术语扩展命中 " + "、".join(t for t in terms if t in words)[:64])
             row["score"] += min(4, len(words) * 1.5)
+            # Bind an expanded hit to its exact vocabulary source. Do not imply
+            # equivalence from a lone partial bigram or rewrite the stored text.
+            row["_vocabulary"] = definitions
         more.append(row)
     more.sort(key=lambda x: (x["score"], x["seq"]), reverse=True)
     return (definitions + more)[:limit], terms, set(matched)
@@ -317,6 +320,14 @@ def _line(r: Row, text: str) -> str:
     line = {"source": r["id"], "label": title, "content": text}
     if r["type"] == "memory" and (aliases := r.get("metadata", {}).get("aliases")):
         line.update(term=r["title"], aliases=aliases)
+    if definitions := r.get("_vocabulary"):
+        excerpt = normalize(text)
+        for definition in definitions:
+            names = [definition["title"], *definition["metadata"]["aliases"]]
+            if any(glossary.matches(excerpt, normalize(n)) for n in names):
+                line["also_known_as"] = names
+                line["term_source"] = definition["id"]
+                break
     return encode(line)
 
 

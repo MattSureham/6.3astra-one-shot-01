@@ -1,0 +1,12 @@
+{
+  "name": "astra-dsh-local",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Optional DeepSeek Harness CLI for Astra's isolated local model adapter",
+  "engines": {
+    "node": "^24.22.3 || >=26.13.1"
+  },
+  "dependencies": {
+    "@deepseek-ai/dsh": "0.3.0-rc.4"
+  }
+}

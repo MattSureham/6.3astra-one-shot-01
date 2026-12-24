@@ -4,7 +4,7 @@ import asyncio
 from collections.abc import AsyncIterator
 from contextlib import aclosing
 
-from . import commands, ollama, process, protocols
+from . import commands, harness, ollama, process, protocols
 from .base import Adapter, Event, RuntimeRequest, validate
 
 __all__ = ["RuntimeRequest", "discover", "stream"]
@@ -23,6 +23,12 @@ ADAPTERS = {
         process.cli("opencode", commands.opencode, protocols.OpenCode),
         _CLI_PROVIDERS,
         "opencode",
+    ),
+    "dsh": Adapter(
+        "DeepSeek Harness",
+        process.cli(harness.executable(), harness.build, harness.Harness),
+        ("local",),
+        harness.executable(),
     ),
 }
 

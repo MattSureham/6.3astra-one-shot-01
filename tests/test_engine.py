@@ -393,3 +393,54 @@ def test_delivery_assignee_must_be_authorized_and_owner_can_accept(db, team):
         with pytest.raises(DomainError):
             runs.queue(c, pid, s["id"], "", task_id=job["id"])
         assert tasks.set_task(c, pid, job["id"], "done")["state"] == "done"
+
+
+async def test_escaped_feedback_budget_and_file_visibility(db, team):
+    from astra.db import encode
+    from astra.protocol import FEEDBACK_END, FEEDBACK_START, MAX_FEEDBACK_CHARS, build_prompt
+
+    pid, a, _, s, _ = team
+    engine = Engine(db, "http://127.0.0.1:1")
+    with db.tx(write=True) as c:
+        c.execute("UPDATE agents SET access='review' WHERE id=?", (a["id"],))
+        file = Path(project(c, pid)["root"]) / "escaped.txt"
+        unseen = secrets.token_hex(7)
+        file.write_text("\x01" * 14000 + unseen)
+        row = runs.queue(c, pid, s["id"], "page")
+        run, agent, ctx, _, _ = runs.start(c, pid, row["id"])
+    broker = Broker(engine, run, agent, ctx)
+    query = {"tool": "read", "path": file.name, "limit": 15000}
+    first = await broker.invoke(query)
+    info = first["result"]
+    end = info["next_offset"]
+    assert 0 < end == len(info["text"]) < 14000
+    assert info["truncated"] and unseen not in info["text"]
+    assert not broker._seen(file.name, 0, end + 1)
+    assert not (
+        await broker.invoke({"tool": "edit", "path": file.name, "old": unseen, "new": "replacement"})
+    )["ok"]
+    assert not (await broker.invoke({"tool": "write", "path": file.name, "text": "replacement"}))["ok"]
+    second = await broker.invoke({**query, "offset": end})
+    assert second["result"]["offset"] == end
+    for feedback in ([first], [first, second], [{"tool": "grep", "ok": True, "result": "\x01" * 50000}]):
+        prompt = build_prompt(agent, ctx, "read", feedback)
+        block = prompt.split(FEEDBACK_START)[-1].partition(FEEDBACK_END)[0]
+        assert len(block) <= MAX_FEEDBACK_CHARS
+        last = block.split("\n")[-1]
+        if feedback[-1]["tool"] == "read":
+            assert last == encode(feedback[-1])
+        else:
+            assert json.loads(last)["result"].endswith("[truncated]")
+    await engine.shutdown()
+
+
+def test_feedback_budget_includes_separators():
+    from astra.db import encode
+    from astra.protocol import FEEDBACK_END, FEEDBACK_START, MAX_FEEDBACK_CHARS, build_prompt
+
+    blank = {"tool": "search", "result": ""}
+    full = {**blank, "result": "a" * (MAX_FEEDBACK_CHARS - 2 * len(encode(blank)))}
+    agent = {"access": "none", "name": "Jun", "role": "editor", "instructions": ""}
+    ctx = {"team": [], "rendered": ""}
+    prompt = build_prompt(agent, ctx, "search", [blank, full])
+    assert prompt.split(FEEDBACK_START)[-1].partition(FEEDBACK_END)[0] == encode(full)

@@ -4,15 +4,49 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable
 
 from .db import Row, encode
 from .retrieval import estimate
 
 MAX_CALLS = 9
 MAX_TOOL_CHARS = 15000
+MAX_FEEDBACK_CHARS = 32000
 MAX_OUTPUT_CHARS = 180000
 FEEDBACK_START = "\nTOOL RESULTS (completed in order)\n"
 FEEDBACK_END = "\nEND RESULTS"
+
+
+def fit_feedback(text: str, record: Callable[[str], Row]) -> Row:
+    """Largest prefix fitting the wire budget *after* JSON escaping."""
+    low, high = 0, len(text)
+    while low < high:
+        mid = (low + high + 1) // 2
+        if len(encode(record(text[:mid]))) > MAX_FEEDBACK_CHARS:
+            high = mid - 1
+        else:
+            low = mid
+    return record(text[:low])
+
+
+def read_window(info: Row) -> Row:
+    """The broker may authorize edits only within this actual returned window."""
+    full = {"tool": "read", "ok": True, "result": info}
+    if len(encode(full)) <= MAX_FEEDBACK_CHARS:
+        return info
+
+    def record(text: str) -> Row:
+        return {
+            **full,
+            "result": {
+                **info,
+                "text": text,
+                "next_offset": info["offset"] + len(text),
+                "truncated": True,
+            },
+        }
+
+    return fit_feedback(info["text"], record)["result"]
 
 
 def build_prompt(agent: Row, ctx: Row, request: str, feedback: list[Row]) -> str:
@@ -54,17 +88,21 @@ CURRENT REQUEST
     # Bound follow-up rounds independently of the initial evidence budget.
     if feedback:
         result = []
-        remaining = 32000
+        remaining = MAX_FEEDBACK_CHARS
         for row in reversed(feedback):
             value = encode(row)
-            if len(value) > remaining:
+            if len(value) + bool(result) > remaining:
                 if result:
                     break
+                name = row.get("tool")
                 value = encode(
-                    {"tool": row.get("tool"), "result": value[: remaining - 150] + "…[truncated]"}
+                    fit_feedback(
+                        value,
+                        lambda prefix, name=name: {"tool": name, "result": prefix + "…[truncated]"},
+                    )
                 )
+            remaining -= len(value) + bool(result)
             result.append(value)
-            remaining -= len(value)
         header += FEEDBACK_START + "\n".join(reversed(result)) + FEEDBACK_END
         header += "\nCheck what is actually complete. A read never changes a file. If a requested step remains, output only the next tool JSON. Otherwise give the final answer using the results. Do not repeat completed operations."
     if target := agent.get("deliverable"):

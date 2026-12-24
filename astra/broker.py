@@ -19,7 +19,7 @@ from .items import (
     tokens,
 )
 from .projects import message, project
-from .protocol import MAX_TOOL_CHARS
+from .protocol import MAX_TOOL_CHARS, read_window
 from .retrieval import Scope, budget_rows, can_access, estimate, search, stale_refs
 
 if TYPE_CHECKING:
@@ -352,6 +352,7 @@ class Broker:
                     next_offset=offset + limit,
                     truncated=True,
                 )
+            info = read_window(info)
             self.windows.setdefault(path, []).append((offset, info["next_offset"]))
             if not info["truncated"]:
                 self.file_ends[path] = info["next_offset"]

@@ -4,16 +4,27 @@ import hashlib
 import json
 from pathlib import Path
 
+import pytest
+
 from astra.protocol import prompt_cost
 
 
-def test_published_browser_run():
-    root = Path(__file__).parents[1] / "evidence/gui"
+@pytest.mark.parametrize("folder", [".", "release"])
+def test_published_browser_run(folder):
+    root = Path(__file__).parents[1] / "evidence/gui" / folder
     data = json.loads((root / "results.json").read_text(encoding="utf-8"))
     assert data["status"] == "PASSED" and data["errors"] == []
     assert data["database"] == dict(integrity="ok", foreign_key_violations=0, unfinished=0)
     assert len(data["steps"]) >= 23 and all(s["passed"] for s in data["steps"])
     assert len({s["server_pid"] for s in data["servers"]}) == 2
+    if folder == "release":
+        assert len(data["steps"]) >= 24 and "glossary" in data["screens"]
+        term = next(s for s in data["steps"] if "project alias" in s["title"])
+        record = term["record"]
+        (alias,) = record["metadata"]["aliases"]
+        assert record["kind"] == "fact" and record["category"] == "term"
+        assert not record["pinned"] and alias not in record["text"] + record["title"]
+        assert f"匹配领域术语「{alias}」" in term["reason"]
     assert {
         "workspace",
         "mobile",

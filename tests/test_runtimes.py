@@ -269,7 +269,7 @@ def assert_no_child_or_home(root: Path, *pids: int):
             os.kill(pid, 0)
 
 
-@pytest.mark.parametrize("mode", ["timeout", "cancel", "close"])
+@pytest.mark.parametrize("mode", ["timeout", "cancel", "double-cancel", "close"])
 async def test_process_tree_cleanup(mode, scripted_cli):
     request = scripted_cli(
         """
@@ -289,10 +289,13 @@ time.sleep(60)
         if mode == "timeout":
             with pytest.raises(RuntimeError, match="超过"):
                 await anext(iterator)
-        elif mode == "cancel":
+        elif mode in {"cancel", "double-cancel"}:
             task = asyncio.create_task(anext(iterator))
             await asyncio.sleep(0)
             task.cancel()
+            if mode == "double-cancel":
+                await asyncio.sleep(0.15)
+                task.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await task
         else:
@@ -415,3 +418,27 @@ def test_unclosed_private_prefix_fails_without_emitting_any_content():
     feed(parser, type="turn.completed")
     with pytest.raises(RuntimeError, match="可见正文"):
         parser.finish()
+
+
+def test_claude_rejects_mismatched_native_session():
+    parser = protocols.Claude()
+    feed(parser, type="system", subtype="init", session_id="first")
+    with pytest.raises(RuntimeError, match="切换"):
+        feed(parser, type="result", subtype="success", result="other", session_id="second")
+
+
+@pytest.mark.parametrize("unsafe", ["", ".", "../state", "/", "~", "/tmp"])
+def test_configured_codex_rejects_overbroad_write_exception(monkeypatch, req, unsafe):
+    for key in ["CODEX_API_KEY", "OPENAI_API_KEY"]:
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("CODEX_HOME", unsafe)
+    with pytest.raises(RuntimeError):
+        commands.codex(replace(req, provider="configured"), req.cwd, {})
+
+
+def test_configured_key_needs_no_codex_home_exception(monkeypatch, req):
+    monkeypatch.setenv("CODEX_API_KEY", "synthetic")
+    monkeypatch.setenv("CODEX_HOME", "")
+    env = {}
+    _, paths = commands.codex(replace(req, provider="configured"), req.cwd, env)
+    assert not paths and Path(env["CODEX_HOME"]).parent == req.cwd

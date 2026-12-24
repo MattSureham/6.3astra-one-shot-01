@@ -26,7 +26,7 @@ MAX_ENTRIES = 500
 _DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 _READ = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW
 _PRIVATE = re.compile(
-    r"^\.|^(node_modules|__pycache__|__macosx)$"
+    r"^\.|^(node_modules|__pycache__|__macosx|auth\.json|session\.json|ssh_config|credential-store)$"
     r"|(^|[._-])(credentials?|secrets?|tokens?|passwords?|api[-_]?key|private[-_]?key|env|"
     r"service[-_]?account|firebase-adminsdk)(?:$|[._-].*\.(?:json|txt|toml|ya?ml|xml|ini|conf)$|"
     r"\.(?:json|txt|toml|ya?ml|xml|ini|conf)$)"
@@ -94,6 +94,8 @@ def _root(root: str) -> Iterator[int]:
         anchor = os.open("/", _DIR)
         try:
             with _walk(anchor, parts) as fd:
+                if Path.home().exists() and os.path.samestat(os.fstat(fd), Path.home().stat()):
+                    raise ValueError("请选择具体项目目录")
                 yield fd
         finally:
             os.close(anchor)

@@ -59,7 +59,8 @@ class Engine:
             event(c, pid, "run.stopping", {"id": rid}, run["session_id"], rid)
         worker = self.workers.get(rid)
         if worker and not worker.done():
-            worker.cancel()
+            if not worker.cancelling():
+                worker.cancel()
             await asyncio.gather(worker, return_exceptions=True)
         # A just-created task might be cancelled before entering its try/finally.
         with self.db.tx(write=True) as c:
@@ -70,7 +71,8 @@ class Engine:
         await asyncio.gather(*list(self.commits.values()), return_exceptions=True)
         jobs = list(self.workers.values())
         for job in jobs:
-            job.cancel()
+            if not job.cancelling():
+                job.cancel()
         await asyncio.gather(*jobs, return_exceptions=True)
         with self.db.tx(write=True) as c:
             runs.recover(c)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Literal
 
@@ -58,6 +59,19 @@ def project(c: Conn, pid: str, *, writable: bool = False) -> Row:
     return row
 
 
+def _overlap(root: Path, home: Path) -> bool:
+    """Compare inode identities, including APFS case and Unicode aliases."""
+    try:
+        a, b = root.stat(), home.stat()
+        return (
+            os.path.samestat(a, b)
+            or any(os.path.samestat(p.stat(), b) for p in root.parents)
+            or any(os.path.samestat(p.stat(), a) for p in home.parents)
+        )
+    except OSError as exc:
+        raise ValueError("项目目录不存在或不可访问") from exc
+
+
 def create_project(c: Conn, home: Path, values: ProjectInput) -> Row:
     pid, at = uid("prj"), now()
     if values.root:
@@ -65,7 +79,7 @@ def create_project(c: Conn, home: Path, values: ProjectInput) -> Row:
         require(root.is_absolute(), "请选择工作区的绝对路径")
         root = root.resolve()
         require(
-            root != home and home not in root.parents and root not in home.parents,
+            not _overlap(root, home),
             "工作区与应用数据目录不能重叠",
         )
     else:

@@ -99,8 +99,22 @@ def codex(req: RuntimeRequest, home: Path, env: dict) -> tuple[list[str], tuple[
         )
     else:
         inherit(env, "CODEX_API_KEY", "OPENAI_API_KEY", "OPENAI_BASE_URL")
-        codex_home = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex")).expanduser().resolve()
-        write_paths = (codex_home,)
+        # A blank/relative CODEX_HOME must never grant the daemon's working
+        # directory to a subprocess. Environment-key mode needs no exception.
+        if env.get("CODEX_API_KEY") or env.get("OPENAI_API_KEY"):
+            codex_home = home / ".codex"
+            codex_home.mkdir()
+        else:
+            state = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex")).expanduser()
+            if not state.is_absolute():
+                raise RuntimeError("CODEX_HOME 必须为 Codex 专用目录的绝对路径")
+            codex_home = state.resolve()
+            protected = [Path.home().resolve(), Path.cwd().resolve(), home.resolve()]
+            if codex_home.name not in {".codex", "codex"} or any(
+                codex_home == path or codex_home in path.parents for path in protected
+            ):
+                raise RuntimeError("配置登录仅支持独立的 .codex 或 codex 状态目录")
+            write_paths = (codex_home,)
     env["CODEX_HOME"] = str(codex_home)
     for setting in config:
         args.extend(["-c", setting])

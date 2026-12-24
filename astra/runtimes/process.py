@@ -58,7 +58,18 @@ async def _spawn(
     try:
         yield proc
     finally:
-        await _stop_group(proc)
+        # A timeout, an explicit stop and daemon shutdown can arrive in quick
+        # succession. Finish reaping in a separate task even on a second cancel.
+        cleanup = asyncio.create_task(_stop_group(proc))
+        cancelled = False
+        while not cleanup.done():
+            try:
+                await asyncio.shield(cleanup)
+            except asyncio.CancelledError:
+                cancelled = True
+        cleanup.result()
+        if cancelled:
+            raise asyncio.CancelledError
 
 
 async def version(program: str, url: str) -> str:

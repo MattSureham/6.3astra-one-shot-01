@@ -271,7 +271,11 @@ class Broker:
             offset = data.get("offset", 0)
             require(type(offset) is int, "文件偏移量必须为整数")
             info = await asyncio.to_thread(workspace.read_file, root, path, offset=offset)
-            self.baselines[path] = info["sha256"]
+            if offset == 0:
+                self.baselines[path] = info["sha256"]
+            elif path in self.baselines and self.baselines[path] != info["sha256"]:
+                del self.baselines[path]
+                raise ValueError("分页读取时文件已变化，请从 offset=0 重新读取再处理冲突")
             if len(info["text"]) > MAX_TOOL_CHARS:
                 info.update(
                     text=info["text"][:MAX_TOOL_CHARS],

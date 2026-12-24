@@ -92,6 +92,8 @@ class Codex(Protocol):
 class Claude(Protocol):
     def decode(self, msg: dict) -> Iterator[Event]:
         kind = msg["type"]
+        if self.session_id and "session_id" in msg and msg["session_id"] != self.session_id:
+            raise RuntimeError("Claude Code 在同一次调用中切换了会话")
         if kind == "system" and msg.get("subtype") == "init":
             if msg.get("tools") or msg.get("mcp_servers") or msg.get("plugins"):
                 raise RuntimeError("Claude Code 启用了原生工具或扩展，已中止")

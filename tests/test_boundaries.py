@@ -201,3 +201,43 @@ async def test_approval_transaction(monkeypatch, db, team, mode):
                 "interrupted" if mode == "stop" else "completed"
             )
     await engine.shutdown()
+
+
+def test_real_directory_identity_for_application_home(db, team, monkeypatch):
+    from astra.projects import ProjectInput, create_project
+
+    pid = team[0]
+    with db.tx(write=True) as c:
+        root = Path(project(c, pid)["root"])
+        for target in (db.home, db.home.parent, root):
+            alias = target.parent / target.name.swapcase()
+            if alias.exists() and alias.samefile(target):
+                with pytest.raises(ValueError, match="重叠"):
+                    create_project(c, db.home, ProjectInput(name="alias", root=str(alias)))
+            with pytest.raises(ValueError, match="重叠"):
+                create_project(c, db.home, ProjectInput(name="same", root=str(target)))
+        monkeypatch.setenv("HOME", str(root))
+        with pytest.raises(ValueError, match="具体项目"):
+            workspace.inspect_root(str(root))
+
+
+async def test_paged_file_read_cannot_replace_prior_revision(db, team):
+    pid, a, _, s, _ = team
+    with db.tx(write=True) as c:
+        save_agent(c, pid, AgentInput(name=a["name"], access="review"), a["id"])
+        root = Path(project(c, pid)["root"])
+        row = runs.queue(c, pid, s["id"], "edit")
+        run, agent, ctx, *_ = runs.start(c, pid, row["id"])
+    broker = Broker(Engine(db, "http://127.0.0.1:1"), run, agent, ctx)
+    path = root / "chapter.txt"
+    path.write_text("A" * 16000)
+    read = {"tool": "read", "path": path.name}
+    page = (await broker.invoke(read))["result"]
+    assert page["truncated"]
+    path.write_text("B" + "A" * 15999)
+    result = await broker.invoke({**read, "offset": page["next_offset"]})
+    assert not result["ok"] and "已变化" in result["error"]
+    draft = await broker.invoke({"tool": "write", "path": path.name, "text": "old"})
+    assert not draft["ok"] and path.read_text().startswith("B")
+    assert path.name not in broker.baselines
+    assert (await broker.invoke(read))["result"]["text"].startswith("B")

@@ -358,6 +358,12 @@ function Inspector() {
               <span>{formatDate(packet.as_of, true)}</span>
               <span>{items.filter((i) => i.cross_session).length} 条跨会话</span>
             </div>
+            {packet.workspace_used && (
+              <p className="lock-hint">
+                <LockKeyhole size={12} />
+                本轮使用了工作区信息，派生内容需文件读取权限。
+              </p>
+            )}
             {packet.restricted && (
               <p className="lock-hint">
                 <LockKeyhole size={12} />

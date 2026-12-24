@@ -7,7 +7,7 @@ import re
 from dataclasses import dataclass
 
 from .db import Conn, Row, encode, get, now, require
-from .items import decode_item, normalize, tokens, visible_to
+from .items import FILE_GRANT, decode_item, needs_identity, normalize, tokens, visible_to
 from .memory import timestamp
 from .projects import project
 
@@ -345,7 +345,7 @@ def build_context(
     task_restricted = False
     if task_id:
         task = get(c, "items", pid, task_id)
-        task_restricted = task["audience"] != "[]"
+        task_restricted = task["audience"] not in ("[]", encode([FILE_GRANT]))
         require(
             task["type"] == "task" and task["agent_id"] == actor["id"], "任务未指派给当前 Agent", 403
         )
@@ -393,7 +393,7 @@ def build_context(
             "title": "工作区目录",
             "text": " · ".join(p["files"][:80]),
             "created_at": p["updated_at"],
-            "audience": [],
+            "audience": [FILE_GRANT],
             "score": 1.6,
             "reasons": ["项目结构 · 可用文件工具查看"],
         }
@@ -442,8 +442,9 @@ def build_context(
         "omitted": omitted,
         "retired": retired,
         "rendered": rendered,
+        "workspace_used": any(FILE_GRANT in r["audience"] for r in selected),
         "restricted": bool(
-            session["private"] or task_restricted or any(r["audience"] for r in selected)
+            session["private"] or task_restricted or any(needs_identity(r["audience"]) for r in selected)
         ),
     }
 

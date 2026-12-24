@@ -125,6 +125,7 @@ export type Packet = {
   budget: number
   rendered: string
   restricted: boolean
+  workspace_used?: boolean
   omitted: { id: string; title: string; reason: string }[]
   retired: { id: string; version: number; title: string; state: string }[]
   tool_context?: { query: string; items: PacketItem[]; budget: number; used: number }[]

@@ -442,3 +442,30 @@ def test_configured_key_needs_no_codex_home_exception(monkeypatch, req):
     env = {}
     _, paths = commands.codex(replace(req, provider="configured"), req.cwd, env)
     assert not paths and Path(env["CODEX_HOME"]).parent == req.cwd
+
+
+def test_runtime_error_finish_is_not_a_success():
+    with pytest.raises(RuntimeError, match="正常结束"):
+        feed(
+            protocols.Claude(),
+            type="result",
+            subtype="success",
+            result="incomplete",
+            stop_reason="tool_use",
+        )
+    with pytest.raises(RuntimeError, match="正常结束"):
+        feed(protocols.OpenCode(), type="step_finish", sessionID="s", part={"reason": "error"})
+
+
+def test_codex_home_must_not_be_cwd_under_an_alias(req, monkeypatch, tmp_path):
+    for key in ["CODEX_API_KEY", "OPENAI_API_KEY"]:
+        monkeypatch.delenv(key, raising=False)
+    folder = tmp_path / "CODEX"
+    folder.mkdir()
+    monkeypatch.chdir(folder)
+    alias = tmp_path / "codex"
+    if not alias.exists():
+        alias.symlink_to(folder, target_is_directory=True)
+    monkeypatch.setenv("CODEX_HOME", str(alias))
+    with pytest.raises(RuntimeError):
+        commands.codex(replace(req, provider="configured"), req.cwd, {})

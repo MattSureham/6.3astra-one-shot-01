@@ -34,6 +34,7 @@ export function Visibility({ value, set }: { value: string[]; set: (value: strin
         : roles.map((r) => ({ value: 'role:' + r, name: r }))
   const modes = {
     all: '项目内所有 Agent',
+    workspace: '具备工作区读取权限的 Agent',
     agent: '仅指定 Agent',
     role: '按角色',
     task: '仅指定任务',
@@ -52,13 +53,15 @@ export function Visibility({ value, set }: { value: string[]; set: (value: strin
             set(
               next === 'all'
                 ? []
-                : next === 'agent'
-                  ? ['agent:' + state.agents[0].id]
-                  : next === 'role'
-                    ? ['role:' + roles[0]]
-                    : next === 'task'
-                      ? ['task:' + state.tasks[0].id]
-                      : ['owner'],
+                : next === 'workspace'
+                  ? ['workspace:read']
+                  : next === 'agent'
+                    ? ['agent:' + state.agents[0].id]
+                    : next === 'role'
+                      ? ['role:' + roles[0]]
+                      : next === 'task'
+                        ? ['task:' + state.tasks[0].id]
+                        : ['owner'],
             )
           }}
         >
@@ -76,7 +79,7 @@ export function Visibility({ value, set }: { value: string[]; set: (value: strin
           ))}
         </select>
       </label>
-      {!['all', 'owner'].includes(mode) && (
+      {!['all', 'owner', 'workspace'].includes(mode) && (
         <div className="audience-grid">
           {options.map((o) => (
             <label className="check" key={o.value}>

@@ -8,7 +8,15 @@ from typing import TYPE_CHECKING
 
 from . import memory, runs, tasks, workspace
 from .db import Conn, Row, encode, event, get, require
-from .items import derived_from_request, link, normalize, tokens
+from .items import (
+    FILE_GRANT,
+    derived_from_request,
+    link,
+    needs_identity,
+    normalize,
+    require_file_access,
+    tokens,
+)
 from .projects import message, project
 from .protocol import MAX_TOOL_CHARS
 from .retrieval import Scope, budget_rows, can_access, estimate, search, stale_refs
@@ -72,7 +80,14 @@ class Broker:
                 409,
             )
         if tool in {"read", "grep", "list", "write"}:
-            return await self._file(tool, data)
+            result = await self._file(tool, data)
+            if not self.ctx.get("workspace_used"):
+                with self.db.tx(write=True) as c:
+                    self._current(c)
+                    self.ctx["workspace_used"] = True
+                    runs.mark_workspace(c, self.run)
+                    self._persist(c)
+            return result
         if tool == "search":
             return self._search(string(data, "query", limit=1000))
         if tool == "tasks":
@@ -125,6 +140,7 @@ class Broker:
                 require(
                     not self.ctx.get("private_input")
                     and not self.ctx.get("conflicts")
+                    and (not self.ctx.get("workspace_used") or target["access"] != "none")
                     and can_access(c, Scope(self.pid, target), self.parents),
                     "目标成员无权读取本轮的全部来源，不能转发",
                     403,
@@ -155,7 +171,10 @@ class Broker:
             return {"evidence": content, "count": len(items)}
 
     def _record(self, c: Conn, query: str, items: list[Row], budget: int):
-        if any(r["audience"] for r in items):
+        if any(FILE_GRANT in r["audience"] for r in items):
+            self.ctx["workspace_used"] = True
+            runs.mark_workspace(c, self.run)
+        if any(needs_identity(r["audience"]) for r in items):
             self.ctx["restricted"] = True
             runs.restrict_run(c, self.run)
         self.parents.extend(r["id"] for r in items if r["id"] not in self.parents)
@@ -175,7 +194,7 @@ class Broker:
     def _remember(self, data: Row) -> Row:
         with self.db.tx(write=True) as c:
             self._current(c)
-            audience = ["agent:" + self.agent["id"]] if self.ctx["restricted"] else []
+            audience = runs.response_grants(self.run, self.ctx)
             source = message(
                 c,
                 self.pid,
@@ -188,6 +207,7 @@ class Broker:
                 metadata={"tool": "remember"},
                 parents=self.parents,
             )
+            derived_from_request(c, self.run, source["id"])
             kind = string(data, "kind", default="unverified", limit=32)
             category = string(data, "category", default="note", limit=32)
             r = memory.remember(
@@ -202,6 +222,8 @@ class Broker:
                 source_id=source["id"],
                 dependencies=self.parents,
             )
+            if self.ctx.get("workspace_used") and r["outcome"] != "duplicate":
+                require_file_access(c, r["id"])
             if r["state"] == "active":
                 if r["id"] not in self.parents:
                     self.parents.append(r["id"])
@@ -220,6 +242,12 @@ class Broker:
                 target = tasks.resolve_agent(c, self.pid, string(data, "agent", limit=80))
                 require(target["id"] != self.agent["id"], "请将任务委派给另一位 Agent")
                 require(
+                    (not self.ctx.get("workspace_used") or target["access"] != "none")
+                    and can_access(c, Scope(self.pid, target), self.parents),
+                    "目标成员无权读取本轮来源，不能委派",
+                    403,
+                )
+                require(
                     target["provider"] == "local",
                     "自动委派仅限本地模型。请用户直接运行使用外部服务的任务。",
                 )
@@ -233,6 +261,7 @@ class Broker:
                 requester_id=self.agent["id"],
                 requester_session_id=self.sid,
                 private=self.ctx["restricted"],
+                file_scope=self.ctx.get("workspace_used", False),
                 parents=self.parents,
             )
             derived_from_request(c, self.run, work["id"])
@@ -254,12 +283,15 @@ class Broker:
             work = tasks.task(c, self.pid, work["id"])
             if work["result_id"]:
                 output = get(c, "items", self.pid, work["result_id"])
-                if json.loads(output["audience"]) or output["excluded"]:
+                if not can_access(c, self.scope, [output["id"]]):
                     return {
                         "task_id": work["id"],
                         "state": work["state"],
                         "result": "结果受限，待用户查看",
                     }
+                if FILE_GRANT in json.loads(output["audience"]):
+                    self.ctx["workspace_used"] = True
+                    runs.mark_workspace(c, self.run)
                 self.parents.append(output["id"])
                 self._persist(c)
                 return {

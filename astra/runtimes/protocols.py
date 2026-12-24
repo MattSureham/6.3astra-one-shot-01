@@ -105,6 +105,13 @@ class Claude(Protocol):
         elif kind == "result":
             if msg.get("is_error") or msg.get("subtype") != "success":
                 raise RuntimeError("Claude Code 执行失败，请检查模型、登录或服务状态")
+            if msg.get("stop_reason") in {
+                "tool_use",
+                "refusal",
+                "pause_turn",
+                "model_context_window_exceeded",
+            }:
+                raise RuntimeError("Claude Code 未返回正常结束的正文")
             if msg.get("stop_reason") == "max_tokens":
                 raise RuntimeError("Claude Code 回复因模型长度限制而截断")
             # With --include-partial-messages, assistant and result normally
@@ -129,6 +136,8 @@ class OpenCode(Protocol):
         if kind == "text" and msg["part"]["type"] == "text":
             yield from self.delta(kind, msg["part"]["text"])
         if kind == "step_finish":
+            if msg["part"].get("reason") in {"error", "tool-calls", "content-filter"}:
+                raise RuntimeError("OpenCode 未返回正常结束的正文")
             if msg["part"].get("reason") == "length":
                 raise RuntimeError("OpenCode 回复因模型长度限制而截断")
             counts = msg["part"].get("tokens", {})

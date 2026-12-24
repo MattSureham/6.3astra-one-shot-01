@@ -157,3 +157,69 @@ def test_omitting_scope_on_conflict_resolution_keeps_the_restricted_source(db, t
         assert decision["audience"] == proposal["audience"]
         assert not search(c, Scope(pid, b), secret)
         assert search(c, Scope(pid, a), secret)[0]["id"] == decision["id"]
+
+
+@pytest.mark.parametrize("access", ["none", "read", "review"])
+async def test_workspace_result_checked_before_delegation_return_and_history(
+    db, team, monkeypatch, access
+):
+    pid, a, b, sa, _ = team
+    secret = secrets.token_hex()
+    with db.tx(write=True) as c:
+        who = projects.save_agent(
+            c, pid, projects.AgentInput(name=a["name"], access=access, orchestrator=True), a["id"]
+        )
+        (Path(projects.project(c, pid)["root"]) / "source.txt").write_text(secret)
+        queued = runs.queue(c, pid, sa["id"], "Ask Luna")
+    engine = Engine(db, "http://127.0.0.1:1")
+    prompts = []
+
+    async def invoke(run, step, prompt):
+        if run["agent_id"] == who["id"]:
+            if step == 1:
+                return json.dumps(
+                    {
+                        "tool": "delegate",
+                        "agent": b["name"],
+                        "title": "report",
+                        "text": "read source.txt",
+                    }
+                )
+            prompts.append(prompt)
+            return "done"
+        if step == 1:
+            return json.dumps({"tool": "read", "path": "source.txt"})
+        assert secret in prompt
+        return secret
+
+    monkeypatch.setattr(engine, "invoke", invoke)
+    await engine.launch(queued)
+    assert len(prompts) == 1 and (secret in prompts[0]) == (access != "none")
+    with db.tx(write=True) as c:
+        assert runs.trace(c, pid, queued["id"])["state"] == "completed"
+        assert bool(search(c, Scope(pid, who), secret)) == (access != "none")
+        assert search(c, Scope(pid, b), secret)
+        narrowed = projects.save_agent(
+            c, pid, projects.AgentInput(name=b["name"], access="none"), b["id"]
+        )
+        assert not search(c, Scope(pid, narrowed), secret)
+
+
+async def test_workspace_read_governs_agent_proposal_and_send(db, team):
+    pid, a, b, sa, _ = team
+    value = secrets.token_hex()
+    with db.tx(write=True) as c:
+        (Path(projects.project(c, pid)["root"]) / "source.txt").write_text(value)
+        no_files = projects.save_agent(
+            c, pid, projects.AgentInput(name=b["name"], access="none"), b["id"]
+        )
+    reader = start(db, pid, sa["id"], "read")
+    assert (await reader.invoke({"tool": "read", "path": "source.txt"}))["ok"]
+    assert not (await reader.invoke({"tool": "send", "agent": b["name"], "text": value}))["ok"]
+    claim = await reader.invoke({"tool": "remember", "key": "report", "text": value})
+    assert claim["ok"]
+    with db.tx(write=True) as c:
+        runs.finish(c, pid, reader.rid, "completed", text=value)
+        assert not search(c, Scope(pid, no_files), value)
+        assert search(c, Scope(pid, a), value)
+        assert memory.memory(c, pid, claim["result"]["id"])["audience"] == ["workspace:read"]

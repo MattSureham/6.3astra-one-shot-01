@@ -2,12 +2,10 @@
 
 from __future__ import annotations
 
-import json
-
 from .db import Conn, Row, encode, event, get, insert, now, one, require, uid
-from .items import add_item, decode_item
+from .items import FILE_GRANT, add_item, decode_item, needs_identity, require_file_access
 from .projects import BUSY, create_session, latest_session, message, project
-from .retrieval import Scope
+from .retrieval import Scope, can_access
 
 TASK_SQL = """
 SELECT i.*, t.parent_id,t.requester_id,t.requester_session_id,t.state,t.result_id,t.updated_at,
@@ -60,6 +58,7 @@ def create_task(
     requester_id: str | None = None,
     requester_session_id: str | None = None,
     private: bool = False,
+    file_scope: bool = False,
     parents: list[str] | None = None,
 ) -> Row:
     project(c, pid, writable=True)
@@ -78,7 +77,8 @@ def create_task(
     if parent_id:
         parent = task(c, pid, parent_id)
         require(not requester_id or parent["agent_id"] == requester_id, "只能分解自己负责的任务")
-        private = private or bool(parent["audience"])
+        private = private or needs_identity(parent["audience"])
+        file_scope = file_scope or FILE_GRANT in parent["audience"]
         depth = 1
         while parent["parent_id"]:
             parent = task(c, pid, parent["parent_id"])
@@ -91,6 +91,7 @@ def create_task(
             (parent["id"],),
         ).fetchone()["n"]
         require(count < 25, "一个任务树最多包含 25 项任务")
+    require(not file_scope or who["access"] != "none", "该任务需要工作区读取权限", 403)
     if session_id:
         session = get(c, "sessions", pid, session_id)
         require(session["agent_id"] == agent_id and not session["archived"], "请选择负责人的活动会话")
@@ -107,10 +108,12 @@ def create_task(
         task=key,
         agent=agent_id,
         session=session["id"],
-        audience=["agent:" + agent_id] if private else [],
+        audience=["agent:" + agent_id] if private else ([FILE_GRANT] if file_scope else []),
         item_id=key,
         parents=parents,
     )
+    if file_scope:
+        require_file_access(c, key)
     insert(
         c,
         "tasks",
@@ -151,8 +154,19 @@ def set_task(
         require(not actor, "只有用户可以更换负责人", 403)
         new = get(c, "agents", pid, reassign)
         require(not new["archived"], "Agent 已经归档")
-        audience = ["agent:" + reassign] if previous["audience"] else []
-        sid = create_session(c, pid, reassign, previous["title"], bool(audience))["id"]
+        if new["access"] == "none":
+            require(
+                not c.execute(
+                    "SELECT 1 FROM inherited_rules WHERE item_id=? AND labels=?",
+                    (key, encode([FILE_GRANT])),
+                ).fetchone(),
+                "此任务需要工作区读取权限",
+                403,
+            )
+        audience = (
+            ["agent:" + reassign] if needs_identity(previous["audience"]) else previous["audience"]
+        )
+        sid = create_session(c, pid, reassign, previous["title"], needs_identity(audience))["id"]
         c.execute(
             "UPDATE items SET agent_id=?,session_id=?,audience=? WHERE project_id=? AND id=?",
             (reassign, sid, encode(audience), pid, key),
@@ -203,8 +217,8 @@ def finish_task(c: Conn, run: Row, state: str, result_id: str | None) -> None:
     event(c, pid, "task.changed", {"id": key, "state": state}, run["session_id"], run["id"])
     if record["requester_session_id"]:
         result = get(c, "items", pid, result_id) if result_id else None
-        secret = result and json.loads(result["audience"])
-        if (result and result["excluded"]) or (secret and record["requester_id"] != run["agent_id"]):
+        requester = get(c, "agents", pid, record["requester_id"])
+        if result and not can_access(c, Scope(pid, requester, record["parent_id"]), [result_id]):
             body = "结果受可见范围保护，仅项目所有者可以批准共享。"
         else:
             body = result["text"] if result else state

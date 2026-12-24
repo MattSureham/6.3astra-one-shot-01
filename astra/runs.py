@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 
 from .db import Conn, Row, encode, event, get, insert, now, require, uid
-from .items import derived_from_request, link
+from .items import FILE_GRANT, derived_from_request, link, needs_identity, require_file_access
 from .memory import expire
 from .projects import BUSY, message, project
 from .retrieval import Scope, build_context, can_access, stale_refs
@@ -74,7 +74,7 @@ def queue(
         require(work["state"] in {"open", "failed", "interrupted"}, "任务正在执行或已结束", 409)
         require(not work["excluded"], "原任务依赖已失效，请根据最新信息创建后续任务", 409)
         require(can_access(c, Scope(pid, agent, task_id), [task_id]), "当前身份不能读取此任务", 403)
-        private = private or bool(work["audience"])
+        private = private or needs_identity(work["audience"])
         provenance.append(task_id)
         if not text:
             text = (
@@ -158,8 +158,24 @@ def start(c: Conn, pid: str, rid: str) -> tuple[Row, Row, Row, str, list[Row]]:
         c.execute("UPDATE tasks SET state='running',updated_at=? WHERE id=?", (now(), run["task_id"]))
     if run["restricted"]:
         restrict_run(c, run)
+    if ctx.get("workspace_used"):
+        mark_workspace(c, run)
     event(c, pid, "run.running", {"id": rid, "used": ctx["used"], "budget": ctx["budget"]}, sid, rid)
     return run, agent, ctx, text, team
+
+
+def mark_workspace(c: Conn, run: Row) -> None:
+    require_file_access(c, run["input_id"])
+    c.execute(
+        "UPDATE items SET audience=? WHERE id=? AND audience='[]'",
+        (encode([FILE_GRANT]), run["input_id"]),
+    )
+
+
+def response_grants(run: Row, ctx: Row) -> list[str]:
+    if run["restricted"]:
+        return ["agent:" + run["agent_id"]]
+    return [FILE_GRANT] if ctx.get("workspace_used") else []
 
 
 def restrict_run(c: Conn, run: Row) -> None:
@@ -205,7 +221,7 @@ def finish(
         if stale:
             state, error = "interrupted", "执行期间引用的知识已失效。请使用更新后的上下文重试。"
         else:
-            audience = ["agent:" + run["agent_id"]] if run["restricted"] else []
+            audience = response_grants(run, ctx)
             output = message(
                 c,
                 pid,

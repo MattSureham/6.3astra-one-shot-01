@@ -147,6 +147,7 @@ export function Access({ audience, state }: { audience?: string[]; state: Snapsh
     const key = parts.join(':')
     if (type === 'agent') return state.agents.find((a) => a.id === key)?.name || '指定 Agent'
     if (type === 'task') return '任务 · ' + (state.tasks.find((t) => t.id === key)?.title || key)
+    if (type === 'workspace') return '具备工作区读取权限的成员'
     if (type === 'role') return '角色 · ' + key
     return '仅本人'
   })

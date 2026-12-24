@@ -111,7 +111,13 @@ def codex(req: RuntimeRequest, home: Path, env: dict) -> tuple[list[str], tuple[
             codex_home = state.resolve()
             protected = [Path.home().resolve(), Path.cwd().resolve(), home.resolve()]
             if codex_home.name not in {".codex", "codex"} or any(
-                codex_home == path or codex_home in path.parents for path in protected
+                codex_home == path
+                or codex_home in path.parents
+                or (
+                    codex_home.exists()
+                    and any(codex_home.samefile(p) for p in (path, *path.parents) if p.exists())
+                )
+                for path in protected
             ):
                 raise RuntimeError("配置登录仅支持独立的 .codex 或 codex 状态目录")
             write_paths = (codex_home,)

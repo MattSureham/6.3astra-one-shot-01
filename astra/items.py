@@ -50,8 +50,25 @@ def index(c: Conn, seq: int, title: str, text: str) -> None:
     )
 
 
+FILE_GRANT = "workspace:read"
+
+
+def needs_identity(grants: list[str]) -> bool:
+    return bool(grants) and FILE_GRANT not in grants
+
+
+def require_file_access(c: Conn, item_id: str) -> None:
+    """A turn may have both an identity restriction and a file grant."""
+    c.execute(
+        "INSERT OR IGNORE INTO inherited_rules(item_id,labels) VALUES (?,?)",
+        (item_id, encode([FILE_GRANT])),
+    )
+
+
 def visible_to(actor: Row, task_id: str | None = None) -> list[str]:
     labels = ["agent:" + actor["id"], "role:" + actor["role"]]
+    if actor.get("access") in {"read", "review"}:
+        labels.append(FILE_GRANT)
     if task_id:
         labels.append("task:" + task_id)
     return labels
@@ -61,7 +78,7 @@ def check_audience(c: Conn, project: str, audience: list[str]) -> list[str]:
     require(isinstance(audience, list) and len(audience) <= 100, "可见范围格式错误")
     for token in audience:
         require(isinstance(token, str), "可见范围格式错误")
-        if token == "owner":
+        if token in {"owner", FILE_GRANT}:
             continue
         mode, sep, key = token.partition(":")
         require(sep and 0 < len(key) <= 128, "可见范围格式错误")
@@ -162,6 +179,11 @@ def derived_from_request(c: Conn, run: Row, item: str) -> None:
     c.execute(
         "INSERT OR IGNORE INTO dependencies(parent_id,child_id) VALUES (?,?)",
         (run["input_id"], item),
+    )
+    c.execute(
+        """INSERT OR IGNORE INTO inherited_rules(item_id,labels)
+           SELECT ?, labels FROM inherited_rules WHERE item_id=? AND labels=?""",
+        (item, run["input_id"], encode([FILE_GRANT])),
     )
 
 

@@ -24,9 +24,9 @@ OLLAMA_NO_CLOUD=1 OLLAMA_NOPRUNE=1 OLLAMA_CONTEXT_LENGTH=32768 ollama serve
 
 ### 使用已配置的接口
 
-`configured` 仅适用于 Codex、Claude Code、OpenCode。**选择后，任务和所选上下文可能发送到外部服务并产生费用。** 请核对提供方和模型，并在启动本机服务的终端配置所需登录信息。不要把密钥填进界面的模型名称、Agent 指令、项目说明或聊天消息。
+`configured` 仅适用于 Codex、Claude Code、OpenCode。**选择后，任务和所选上下文可能发送到外部服务并产生费用。** 请核对提供方和模型，并在启动本机服务的终端配置所需登录信息。每次运行、任务启动和重试均要求明确确认。服务在入队事务内校验 `provider_consent` 中的 Agent ID、运行时、模型与 `updated_at` 修订时间。委派禁止自动启动外部提供方。不要把密钥填进界面的模型名称、Agent 指令、项目说明或聊天消息。
 
-- Codex 复用 [CLI 登录状态](https://developers.openai.com/codex/auth/)所用的 `CODEX_HOME`，允许 CLI 在该目录维护自身状态，也允许环境中的 `CODEX_API_KEY`、`OPENAI_API_KEY` 和 `OPENAI_BASE_URL`。忽略用户配置文件，自定义配置档案及其中的提供方不会自动加载。
+- Codex 复用 [CLI 登录状态](https://developers.openai.com/codex/auth/)所用的 `CODEX_HOME`，仅接受名称为 `.codex` 或 `codex` 的专用绝对路径，允许 CLI 在该目录维护自身状态。提供 `CODEX_API_KEY` 或 `OPENAI_API_KEY` 时优先使用临时状态目录。可显式配置 `OPENAI_BASE_URL`。忽略用户配置文件，自定义配置档案及其中的提供方不会自动加载。
 - Claude Code 读取 `ANTHROPIC_API_KEY`、`ANTHROPIC_AUTH_TOKEN`、`ANTHROPIC_BASE_URL`、`CLAUDE_CODE_OAUTH_TOKEN`。没有这些变量时可由 CLI 尝试默认的 macOS 钥匙串。按目录分离的自定义账号、插件和登录脚本不在该路径加载。详见 [Claude Code 认证](https://code.claude.com/docs/en/authentication)。
 - OpenCode 使用 `provider/model` 形式的模型名。仅传递相应提供方的 API Key 环境变量，或从 `OPENCODE_AUTH_CONTENT` 选择该提供方的条目。支持方式见[该版本的认证实现](https://github.com/anomalyco/opencode/blob/v1.14.48/packages/opencode/src/auth/index.ts)。临时数据目录不继承个人 `auth.json`、会话数据库及自定义插件。
 - 以上对接路径只做了本地配置及权限测试。未使用付费账号验证远端服务，登录可用性、代理和定制网关兼容性均为 **UNVERIFIED**。

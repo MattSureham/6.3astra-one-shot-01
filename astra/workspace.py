@@ -55,7 +55,8 @@ def _parts(path: str, *, directory: bool = False) -> list[str]:
         return []
     if not isinstance(path, str) or len(path) > 4096:
         raise ValueError("请提供相对工作区的有效路径")
-    parts = path.split("/")
+    # The project overview presents directories with a trailing slash.
+    parts = (path.removesuffix("/") if directory else path).split("/")
     if len(parts) > 64 or not all(map(_safe, parts)):
         raise ValueError("禁止访问此路径。请使用工作区内的普通文件，避开隐藏目录和凭据")
     return parts
@@ -315,7 +316,8 @@ def apply_write(root: str, path: str, text: str, base_sha256: str) -> dict:
                         if current:
                             os.fchmod(target.fileno(), current.mode)
                         os.fsync(target.fileno())
-                    _check_base(fd, name, base_sha256)
+                    if _check_base(fd, name, base_sha256) != current:
+                        raise WorkspaceConflict("写入期间文件权限已更改，请重新生成提案")
                     if current:
                         os.replace(tmp, name, src_dir_fd=fd, dst_dir_fd=fd)
                     else:

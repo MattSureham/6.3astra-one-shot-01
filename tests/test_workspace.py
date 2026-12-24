@@ -35,6 +35,9 @@ def test_inspection_git_plain_and_detached(root):
     assert ws.list_files(root, "src") == [
         {"name": "token.py", "path": "src/token.py", "kind": "file", "size": 5}
     ]
+    assert ws.list_files(root, plain["files"][0]) == ws.list_files(root, "src")
+    with pytest.raises(ValueError):
+        ws.list_files(root, "/")
     subprocess.run(["git", "init", "-b", "story/chapter-2", root], check=True)
     git = ws.inspect_root(root)
     assert git["git"] and git["branch"] == "story/chapter-2"

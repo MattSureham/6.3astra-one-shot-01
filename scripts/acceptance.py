@@ -316,7 +316,150 @@ def correction(t: Trial):
     t.x["archive_search"] = p.call("/search", params={"q": old, "include_history": True})
 
 
-CASES: dict[str, Callable[[Trial], None]] = {"A": shared, "B": cold, "C": cross, "D": correction}
+def isolation(t: Trial):
+    t.need("ollama")
+    name = "银滩北站 · 终稿"
+    topic = "Silver Beach editorial access label"
+    t.x["topic"] = topic
+    projects = [t.project(name), t.project(name)]
+    marks = [marker(), marker()]
+    t.x["marks"] = marks
+    readings = []
+    for p, token in zip(projects, marks, strict=True):
+        owner = p.agent("Curator", t.model, role="editor")
+        other = p.agent("Assistant", t.model, role="assistant")
+        shared = p.remember(
+            "Silver Beach editorial policy",
+            "Silver Beach editorial access uses a single label.",
+            kind="instruction",
+        )
+        hidden = p.remember(
+            topic,
+            "The exact Silver Beach editorial access label for this project is " + token + ".",
+            kind="decision",
+            audience=["role:editor"],
+            pinned=True,
+        )
+        s = p.session(owner, "Editorial access")
+        denied = p.session(other, "Editorial access")
+        readings.append({"public": shared, "hidden": hidden, "session": s, "denied": denied})
+    t.x["readings"] = readings
+    query = "Which Silver Beach editorial access label applies to this project? Answer with the exact label only. No tools."
+    for i, p in enumerate(projects):
+        record = readings[i]
+        other = readings[1 - i]["hidden"]
+        record["foreign_search"] = p.call("/search", params={"q": marks[1 - i], "include_history": True})
+        record["own_search"] = p.call("/search", params={"q": marks[i]})
+        record["denied_preview"] = p.call(
+            "/preview", {"session_id": record["denied"]["id"], "query": query}
+        )
+        record["foreign_source_http"] = p.client.http.get(p.path + "/sources/" + other["id"]).status_code
+        record["foreign_update_http"] = p.client.http.post(
+            p.path + "/memory",
+            json={
+                "key": topic,
+                "text": "unexpected",
+                "expected_id": other["id"],
+                "reason": "must refuse",
+            },
+        ).status_code
+        t.turn(f"reader_{i}", p, record["session"], query)
+    t.turn(
+        "denied",
+        projects[1],
+        readings[1]["denied"],
+        "Check the Silver Beach editorial access label in available evidence. If it is absent, reply only UNKNOWN. Do not use tools or guess.",
+    )
+
+
+def historical(t: Trial):
+    from astra.importers import parse_history
+    from scripts.codex_history import generate_history
+
+    t.need("codex", "opencode")
+    p = t.project("Lantern · Stage")
+    t.x["decoy"] = plant_decoy(p)
+    source = generate_history(t.service.model_url, t.model, timeout=240)
+    raw = source.pop("data")
+    parsed = parse_history(raw)
+    t.x.update(
+        source=source,
+        token=source["label"],
+        rollout_sha256=sha256(raw),
+        line_count=len(raw.splitlines()),
+        errors=parsed["errors"],
+    )
+    require(source["output"].strip() == source["label"], "real Codex history output did not match")
+    require(
+        parsed["format"] == "codex" and parsed["external_id"] == source["session_id"],
+        "missing original session header",
+    )
+    require(
+        [(r["role"], r["text"]) for r in parsed["records"]]
+        == [("user", source["prompt"]), ("assistant", source["output"])],
+        "unexpected records in generated history",
+    )
+    selection = {"filename": "rollout-" + source["session_id"] + ".jsonl", "data": raw, "format": "auto"}
+    preview = p.call("/imports", selection)
+    before = p.call("/state")["sessions"]
+    imported = p.call("/imports", {**selection, "preview": False})
+    duplicate = p.call("/imports", {**selection, "preview": False, "filename": "renamed.jsonl"})
+    sid = imported["session_id"]
+    p.call("/sessions/" + sid + "/archive", {"archived": True})
+    records = p.call("/sessions/" + sid)["messages"]
+    origins = []
+    for item in records:
+        origin = p.call("/sources/" + item["id"])["origin"]
+        line = raw.splitlines()[origin["line"] - 1]
+        require(json.loads(line) == origin["raw"], "stored origin differs from original raw line")
+        # Retain the selected visible message plus the digest of its raw record,
+        # never the CLI's unrelated environment, internal events or reasoning.
+        origin.pop("raw")
+        origins.append({"item": item, "origin": origin, "raw_line_sha256": sha256(line)})
+    generic_id = marker()
+    extra = [{"id": marker(), "role": "user", "text": "帆布库存批号 " + marker()}]
+
+    def add(rows):
+        return p.call(
+            "/imports",
+            {
+                "data": json.dumps({"id": generic_id, "messages": rows}),
+                "filename": "supply.json",
+                "preview": False,
+            },
+        )
+
+    seed = add(extra)
+    extended = add([*extra, {"id": marker(), "role": "assistant", "text": "航海物资交接单 " + marker()}])
+    conflict = add([{**extra[0], "text": "changed"}])
+    t.x.update(
+        preview=preview,
+        pre_import_sessions=before,
+        imported=imported,
+        duplicate=duplicate,
+        records=origins,
+        generic=[seed, extended, conflict],
+        rollout_after_sha256=sha256(raw),
+    )
+    reader = p.agent("Continuity", t.model, runtime="opencode", role="story reviewer")
+    session = p.session(reader, "New review")
+    t.x["before"] = p.call("/sessions/" + session["id"])
+    t.turn(
+        "reader",
+        p,
+        session,
+        "In the story record, what is the access label for the Lantern wing transfer protocol? Copy only the original exact identifier. No tools.",
+    )
+
+
+CASES: dict[str, Callable[[Trial], None]] = {
+    "A": shared,
+    "B": cold,
+    "C": cross,
+    "D": correction,
+    "F": isolation,
+    "G": historical,
+}
 
 
 def execute(case: str, model: str, provider: str, out: Path) -> Row:

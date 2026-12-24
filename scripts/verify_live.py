@@ -286,6 +286,101 @@ def checks(data: Row) -> dict[str, bool]:
             "audit-only obsolete text",
             not x["active_search"] and any(old in e["text"] for e in x["archive_search"]),
         )
+    if case == "F":
+        readings = x["readings"]
+        gate(
+            "distinct projects with same visible names",
+            len({p["id"] for p in data["projects"]}) == 2
+            and len({p["name"] for p in data["projects"]}) == 1
+            and len(set(x["marks"])) == 2,
+        )
+        for idx, entry in enumerate(readings):
+            token = x["marks"][idx]
+            other = x["marks"][1 - idx]
+            t = r[f"reader_{idx}"]
+            gate(
+                f"authorized reader {idx}",
+                consumer(t, token, cross=False)
+                and other not in delivered(t)
+                and other not in answer(t)
+                and t["project_id"] == entry["hidden"]["project_id"]
+                and entry["hidden"]["audience"] == ["role:editor"],
+            )
+            gate(
+                f"scope before retrieval {idx}",
+                not entry["foreign_search"]
+                and any(i["id"] == entry["hidden"]["id"] for i in entry["own_search"])
+                and token not in json.dumps(entry["denied_preview"]),
+            )
+            gate(
+                f"foreign objects unreachable {idx}",
+                entry["foreign_source_http"] == 404 and entry["foreign_update_http"] == 404,
+            )
+        gate(
+            "denied role cannot infer labels",
+            all(v not in delivered(r["denied"]) and v not in answer(r["denied"]) for v in x["marks"])
+            and answer(r["denied"]) == "UNKNOWN",
+        )
+    if case == "G":
+        t = r["reader"]
+        origin = x["source"]
+        token = x["token"]
+        gate(
+            "actual Codex history",
+            origin["runtime"] == "codex"
+            and origin["output"].strip() == token
+            and not x["errors"]
+            and any(e.get("session_id") == origin["session_id"] for e in origin["events"]),
+        )
+        gate(
+            "preview and immutable source",
+            not x["preview"]["session_id"]
+            and len(x["pre_import_sessions"]) == 1
+            and x["rollout_sha256"] == x["rollout_after_sha256"],
+        )
+        gate(
+            "exactly two imported and idempotent",
+            x["preview"]["count"] == x["imported"]["count"] == x["duplicate"]["duplicates"] == 2
+            and not x["duplicate"]["count"]
+            and x["duplicate"]["session_id"] == x["imported"]["session_id"],
+        )
+        gate(
+            "original lines traceable",
+            len(x["records"]) == 2
+            and all(
+                d["origin"]["identity"] == origin["session_id"]
+                and d["origin"]["format"] == "codex"
+                and 0 < d["origin"]["line"] <= x["line_count"]
+                and len(d["raw_line_sha256"]) == 64
+                and token in d["item"]["text"]
+                for d in x["records"]
+            ),
+        )
+        first, more, conflict = x["generic"]
+        gate(
+            "generic incremental import with collision retained",
+            first["count"] == more["count"] == more["duplicates"] == conflict["error_count"] == 1
+            and not conflict["count"]
+            and first["session_id"] == more["session_id"] == conflict["session_id"],
+        )
+        gate(
+            "new OpenCode session",
+            t["runtime"] == "opencode"
+            and not x["before"]["messages"]
+            and not x["before"]["runs"]
+            and origin["session_id"] not in native_ids(t),
+        )
+        gate(
+            "historical identifier used",
+            consumer(t, token)
+            and any(
+                i["imported"]
+                and i["cross_session"]
+                and i["session_id"] == x["imported"]["session_id"]
+                and token in i["text"]
+                for i in t["context"]["items"]
+            ),
+        )
     return result
 
 

@@ -10,6 +10,7 @@ import {
   History,
   Link2,
   Pencil,
+  ScanEye,
   ShieldAlert,
   Trash2,
   Wrench,
@@ -562,6 +563,16 @@ export function TraceView({ id, section = 'events' }: { id: string; section?: 'p
               <CopyButton text={data.id} />
             </div>
             {!!data.error && <div className="warn">{data.error}</div>}
+            {data.approvals
+              .filter((a) => a.state === 'uncertain')
+              .map((approval) => (
+                <div className="warn" key={approval.id}>
+                  执行在写入期间中断，文件可能已经改变。
+                  <button className="link" onClick={() => open({ type: 'approval', id: approval.id }, true)}>
+                    核对文件
+                  </button>
+                </div>
+              ))}
             {data.stale.length > 0 && (
               <div className="warn">
                 此记录引用了 {data.stale.length} 条现已失效的证据。下方保留当时实际使用的内容。
@@ -638,6 +649,70 @@ export function TraceView({ id, section = 'events' }: { id: string; section?: 'p
     </Frame>
   )
 }
+type Comparison = {
+  current_sha256: string
+  proposed_sha256: string
+  matches_baseline: boolean
+  matches_proposal: boolean
+  checked_at: string
+}
+
+function CompareFile({ approval }: { approval: Approval }) {
+  const [reading, lock] = useState(false)
+  const [result, update] = useState<Comparison>()
+  const [error, fail] = useState('')
+  const { url } = useHub()
+  async function compare() {
+    lock(true)
+    fail('')
+    update(undefined)
+    try {
+      update(await api<Comparison>(url + '/approvals/' + approval.id + '/check'))
+    } catch (e) {
+      fail((e as Error).message)
+    } finally {
+      lock(false)
+    }
+  }
+  return (
+    <section className="disk-check">
+      <button type="button" className="link" onClick={() => void compare()} disabled={reading}>
+        <ScanEye size={15} />
+        {reading ? '正在核对…' : result ? '重新核对当前文件' : '核对当前文件'}
+      </button>
+      {approval.state === 'uncertain' && (
+        <p className="warn">
+          写入时服务中断。请先检查实际文件，再决定是否重试。核对结果只反映当前内容，无法证明由谁写入。
+        </p>
+      )}
+      {error && (
+        <p role="alert" className="warn">
+          {error}
+        </p>
+      )}
+      {result && (
+        <div role="status">
+          <p>
+            <b>
+              {result.matches_proposal
+                ? '当前内容与提案一致'
+                : !result.current_sha256
+                  ? '当前文件不存在'
+                  : result.matches_baseline
+                    ? '当前内容与原版一致'
+                    : '当前内容与提案、原版均不同'}
+            </b>{' '}
+            <span className="meta"> · {formatDate(result.checked_at, true)}</span>
+          </p>
+          <p className="meta path">提案 SHA-256 · {result.proposed_sha256}</p>
+          {result.current_sha256 && <p className="meta path">文件 SHA-256 · {result.current_sha256}</p>}
+          <p className="hint">仅核对当前磁盘内容，审批状态保持不变。</p>
+        </div>
+      )}
+    </section>
+  )
+}
+
 export function ApprovalView({ id }: { id: string }) {
   const { url, tick, refresh, notify, dismiss, state } = useHub()
   const { value, error } = useRemote<Approval>(url + '/approvals/' + id, tick)
@@ -708,8 +783,9 @@ export function ApprovalView({ id }: { id: string }) {
               <Json value={value.payload.text} />
             </details>
             {!!value.payload.base_sha256 && (
-              <p className="meta path">SHA-256 · {value.payload.base_sha256}</p>
+              <p className="meta path">原版 SHA-256 · {value.payload.base_sha256}</p>
             )}
+            <CompareFile approval={value} key={value.id + value.state} />
           </div>
           {value.state === 'pending' && (
             <footer className="modal-actions">

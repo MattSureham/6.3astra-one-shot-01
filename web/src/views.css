@@ -973,3 +973,13 @@ dialog::backdrop {
     font-size: 10px;
   }
 }
+.disk-check {
+  padding: 12px 14px;
+  background: var(--soft);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+}
+.disk-check p {
+  margin: 8px 0 0;
+}

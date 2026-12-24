@@ -219,6 +219,17 @@ def exercise(page: Page, daemon: Service, out: Path, report: Row) -> None:
     pending = state()["approvals"][0]
     item = project.call("/approvals/" + pending["id"])
     target = project.workspace / fname
+    button("核对当前文件", dialog).click()
+    expect(dialog.locator(".disk-check")).to_contain_text("当前文件不存在")
+    comparison = project.call("/approvals/" + pending["id"] + "/check")
+    check(
+        "on-disk comparison before approval is read only",
+        not target.exists()
+        and comparison["state"] == "pending"
+        and comparison["matches_baseline"]
+        and not comparison["matches_proposal"],
+        comparison=comparison,
+    )
     check(
         "fresh diff before any file change",
         not target.exists() and item["payload"]["path"] == fname and item["payload"]["text"] == content,
@@ -250,6 +261,24 @@ def exercise(page: Page, daemon: Service, out: Path, report: Row) -> None:
     )
     feedback.scroll_into_view_if_needed()
     screen("tool-costs")
+    button("已批准写入 1 次", receipt).click()
+    entry = dialog.locator(".event-track details").filter(has_text="已批准")
+    entry.locator("summary").click()
+    button("查看审批", entry).click()
+    button("核对当前文件", dialog).click()
+    expect(dialog.locator(".disk-check")).to_contain_text("当前内容与提案一致")
+    expect(dialog.locator(".disk-check")).to_contain_text(checksum)
+    comparison = project.call("/approvals/" + pending["id"] + "/check")
+    check(
+        "historical approval can be matched to the file without a new write",
+        comparison["state"] == "approved"
+        and comparison["matches_proposal"]
+        and checksum == comparison["current_sha256"] == comparison["proposed_sha256"]
+        and not comparison["matches_baseline"],
+        comparison=comparison,
+    )
+    screen("disk-check")
+    close()
     button("文件").click()
     by(".file-row").filter(has_text=fname).click()
     expect(by(".file-body")).to_have_text(content)

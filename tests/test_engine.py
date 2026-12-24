@@ -444,3 +444,32 @@ def test_feedback_budget_includes_separators():
     ctx = {"team": [], "rendered": ""}
     prompt = build_prompt(agent, ctx, "search", [blank, full])
     assert prompt.split(FEEDBACK_START)[-1].partition(FEEDBACK_END)[0] == encode(full)
+
+
+@pytest.mark.parametrize("collision", [False, True])
+async def test_remember_returns_the_selected_value_without_disclosing_hidden_winner(
+    monkeypatch, db, team, collision
+):
+    from astra.protocol import FEEDBACK_END, FEEDBACK_START
+
+    pid, a, _, s, _ = team
+    chosen, private = secrets.token_hex(7), secrets.token_hex(7)
+    engine = Engine(db, "http://127.0.0.1:1")
+    scripted(
+        monkeypatch, [{"tool": "remember", "key": "next", "text": chosen, "kind": "proposal"}, chosen]
+    )
+    with db.tx(write=True) as c:
+        if collision:
+            remember(c, pid, key="next", text=private, audience=["owner"])
+        row = runs.queue(c, pid, s["id"], "Propose a value")
+    await engine.launch(row)
+    with db.tx() as c:
+        trace = runs.trace(c, pid, row["id"])
+        first, second = trace["calls"]
+        assert chosen not in first["prompt"]
+        assert all(private not in item["prompt"] for item in trace["calls"])
+        feedback = json.loads(second["prompt"].split(FEEDBACK_START)[-1].split(FEEDBACK_END)[0])
+        assert feedback["ok"] and feedback["result"]["text"] == chosen
+        assert feedback["result"]["key"] == "next" and feedback["result"]["confirmed"] is False
+        assert feedback["result"]["status"] == ("conflict" if collision else "saved")
+    await engine.shutdown()

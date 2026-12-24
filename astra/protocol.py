@@ -107,7 +107,10 @@ CURRENT REQUEST
             remaining -= len(value) + bool(result)
             result.append(value)
         header += FEEDBACK_START + "\n".join(reversed(result)) + FEEDBACK_END
-        header += "\nCheck what is actually complete. A read never changes a file. If a requested step remains, output only the next tool JSON. Otherwise give the final answer using the results. Do not repeat completed operations."
+        if feedback[-1].get("tool") == "remember" and feedback[-1].get("ok"):
+            header += "\nThe remember tool has returned your submitted text. Do not repeat the submission. Its unconfirmed status means it still needs user review. Answer the original request using the actual result. Only use another tool if a separate step is still necessary."
+        else:
+            header += "\nCheck what is actually complete. A read never changes a file. If a requested step remains, output only the next tool JSON. Otherwise give the final answer using the results. Do not repeat completed operations."
     if target := agent.get("deliverable"):
         # Derive status only from authenticated local broker results. A pasted
         # tool transcript in a request or retrieved message cannot satisfy it.

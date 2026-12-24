@@ -237,7 +237,17 @@ class Broker:
             else:
                 self.ctx["conflicts"].append(r["id"])
             self._persist(c)
-            return {"id": r["id"], "status": r["outcome"], "kind": r["kind"], "confirmed": False}
+            # The next CLI invocation starts fresh. It cannot infer what the
+            # previous invocation chose from a record ID. Echo only its own
+            # submission, never an existing winner or a different author's data.
+            return {
+                "id": r["id"],
+                "status": r["outcome"],
+                "kind": r["kind"],
+                "confirmed": False,
+                "key": data["key"].strip(),
+                "text": data["text"].strip(),
+            }
 
     async def _create(self, data: Row, delegate: bool) -> Row:
         with self.db.tx(write=True) as c:

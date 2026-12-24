@@ -165,6 +165,9 @@ class Service:
         self.child: subprocess.Popen | None = None
         self.client: Client
 
+    def entrypoint(self) -> list[str]:
+        return ["-m", "astra"]
+
     def start(self, *, port: int | None = None) -> Client:
         if self.child is not None:
             raise RuntimeError("Already running")
@@ -175,8 +178,7 @@ class Service:
         args = [
             sys.executable,
             "-B",
-            "-m",
-            "astra",
+            *self.entrypoint(),
             "--home",
             str(self.home),
             "--port",

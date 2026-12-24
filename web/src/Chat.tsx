@@ -409,6 +409,18 @@ export function Chat() {
     if (session) sessionStorage.setItem('draft.' + session.id, draft)
   }, [session, draft])
   useEffect(() => {
+    const thread = scroll.current
+    if (!thread) return
+    // Geometry also changes when the side panel opens, a phone rotates, or
+    // the composer grows. Follow only readers who were already at the end.
+    const observer = new ResizeObserver(() => {
+      if (near.current && !target) thread.scrollTop = thread.scrollHeight
+      else end(thread.scrollHeight - thread.scrollTop - thread.clientHeight < 110)
+    })
+    observer.observe(thread)
+    return () => observer.disconnect()
+  }, [target])
+  useEffect(() => {
     if (!timeline || !scroll.current) return
     if (target) {
       const el = document.getElementById('message-' + target)
@@ -608,9 +620,14 @@ export function Chat() {
             {session.imported ? '已导入历史 · 只读' : '已归档 · 只读'}
             <span className="grow" />
             {session.imported ? (
-              <button className="btn" onClick={() => open({ type: 'session' })}>
-                新建会话
-              </button>
+              <>
+                <button className="link" onClick={() => archive('sessions', session.id, !session.archived)}>
+                  {session.archived ? '恢复历史' : '归档历史'}
+                </button>
+                <button className="btn" onClick={() => open({ type: 'session' })}>
+                  新建会话
+                </button>
+              </>
             ) : (
               <button
                 className="btn"

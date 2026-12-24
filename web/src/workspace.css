@@ -863,6 +863,9 @@
   padding: 8px 12px;
   margin-bottom: 9px;
 }
+.locked {
+  flex-wrap: wrap;
+}
 .task-strip .link {
   flex-shrink: 0;
 }

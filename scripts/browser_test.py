@@ -302,6 +302,16 @@ def exercise(page: Page, daemon: Service, out: Path, report: Row) -> None:
         "read-only imported transcript",
         imported["message_count"] == 2 and not label("发送消息", exact=True).count(),
     )
+    button("归档历史").click()
+    button("确认归档").click()
+    expect(button("恢复历史")).to_be_visible()
+    archived = project.call("/sessions/" + imported["id"])
+    check(
+        "import can be archived without losing evidence",
+        archived["session"]["archived"] and history in archived["messages"][-1]["text"],
+    )
+    button("恢复历史").click()
+    expect(button("归档历史")).to_be_visible()
     nav("跨会话搜索")
     label("检索项目历史").fill(history)
     button("展开筛选").click()
@@ -328,6 +338,9 @@ def exercise(page: Page, daemon: Service, out: Path, report: Row) -> None:
     close()
     page.set_viewport_size({"width": 390, "height": 844})
     expect(button("展开导航")).to_be_visible()
+    page.wait_for_function(
+        "() => { const t = document.querySelector('.thread'); return t && t.scrollHeight - t.scrollTop - t.clientHeight < 3 }"
+    )
     screen("mobile")
     button("展开侧栏").click()
     expect(by(".right-panel")).to_be_visible()

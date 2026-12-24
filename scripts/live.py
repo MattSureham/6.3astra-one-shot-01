@@ -164,10 +164,10 @@ class Service:
         self.child: subprocess.Popen | None = None
         self.client: Client
 
-    def start(self) -> Client:
+    def start(self, *, port: int | None = None) -> Client:
         if self.child is not None:
             raise RuntimeError("Already running")
-        port = free_port()
+        port = port or free_port()
         url = f"http://127.0.0.1:{port}"
         self.client = Client(url)
         log = self.base / f"service-{len(self.starts)}.log"

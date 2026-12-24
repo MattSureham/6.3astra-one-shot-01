@@ -6,10 +6,13 @@ import json
 import re
 
 from .db import Row, encode
+from .retrieval import estimate
 
 MAX_CALLS = 9
 MAX_TOOL_CHARS = 15000
 MAX_OUTPUT_CHARS = 180000
+FEEDBACK_START = "\nTOOL RESULTS (completed in order)\n"
+FEEDBACK_END = "\nEND RESULTS"
 
 
 def build_prompt(agent: Row, ctx: Row, request: str, feedback: list[Row]) -> str:
@@ -23,7 +26,7 @@ def build_prompt(agent: Row, ctx: Row, request: str, feedback: list[Row]) -> str
     if agent["access"] in ("read", "review"):
         tools += [
             '{"tool":"list","path":""}',
-            '{"tool":"read","path":"relative path","offset":0}',
+            '{"tool":"read","path":"relative path","offset":0,"limit":4096}',
             '{"tool":"grep","query":"literal text"}',
         ]
     if agent["access"] == "review":
@@ -62,9 +65,36 @@ CURRENT REQUEST
                 )
             result.append(value)
             remaining -= len(value)
-        header += "\nTOOL RESULTS (completed in order)\n" + "\n".join(reversed(result)) + "\nEND RESULTS"
-        header += "\nThe tool has returned. Answer the original request using its result. Do not repeat completed operations. Only use another tool if a separate step is still necessary."
+        header += FEEDBACK_START + "\n".join(reversed(result)) + FEEDBACK_END
+        header += "\nCheck what is actually complete. A read never changes a file. If a requested step remains, output only the next tool JSON. Otherwise give the final answer using the results. Do not repeat completed operations."
     return header
+
+
+def prompt_cost(prompt: str, ordinal: int) -> Row:
+    """Attribute the actual serialized input, including repeated results, only once per call."""
+    block = ""
+    details = []
+    if ordinal > 1:
+        # The protocol appends exactly one block, containing compact JSON lines
+        # with escaped newlines. User text may itself contain delimiter examples.
+        block = prompt.rpartition(FEEDBACK_START)[2].partition(FEEDBACK_END)[0]
+        for line in block.split("\n") if block else ():
+            data = json.loads(line)
+            result = data.get("result")
+            info = result if isinstance(result, dict) else {}
+            details.append(
+                {
+                    "tool": data["tool"],
+                    "ok": data.get("ok"),
+                    "tokens": estimate(line),
+                    **{
+                        k: info[k]
+                        for k in ("path", "sha256", "truncated", "offset", "next_offset")
+                        if k in info
+                    },
+                }
+            )
+    return {"input": estimate(prompt), "feedback": estimate(block), "results": details}
 
 
 def tool_request(output: str) -> Row | None:

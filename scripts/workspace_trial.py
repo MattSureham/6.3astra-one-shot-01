@@ -53,7 +53,7 @@ def edit_trial(t: Trial):
     worker = p.agent("Editor", t.model, role="maintainer", access="review")
     session = p.session(worker, "Edit preferences")
     request = (
-        "Use read once on preferences.txt. Locate the palette setting near the top. "
+        "Use read once on preferences.txt with offset 0 and limit 256. Locate the palette setting near the top. "
         "Then call the edit tool once on that same path. Set old to the exact existing palette value "
         f'without the key. Set new to "{after}". Never use write. Do not read additional pages. '
         "When the edit tool returns, report the applied value in one sentence and stop."

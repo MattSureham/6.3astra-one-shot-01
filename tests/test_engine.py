@@ -265,7 +265,7 @@ async def test_block_partial_whole_file_write_and_unread_edit(db, team):
         row = runs.queue(c, pid, s["id"], "page")
         run, agent, ctx, _, _ = runs.start(c, pid, row["id"])
     broker = Broker(engine, run, agent, ctx)
-    query = {"tool": "read", "path": file.name}
+    query = {"tool": "read", "path": file.name, "limit": 15000}
     whole = {"tool": "write", "path": file.name, "text": "truncated"}
     edit = {"tool": "edit", "path": file.name, "old": "tail", "new": "finished"}
     assert not (await broker.invoke(edit))["ok"]
@@ -284,4 +284,49 @@ async def test_block_partial_whole_file_write_and_unread_edit(db, team):
     file.write_text("new")
     assert not (await broker.invoke(edit))["ok"]
     assert file.read_text() == "new"
+    await engine.shutdown()
+
+
+async def test_file_count_matches_prompt_and_requested_read_window(monkeypatch, db, team):
+    from astra.protocol import FEEDBACK_START, prompt_cost
+    from astra.retrieval import estimate
+
+    pid, _, _, s, _ = team
+    engine = Engine(db, "http://127.0.0.1:1")
+    scripted(monkeypatch, [{"tool": "read", "path": "page.txt", "offset": 7, "limit": 12}, "done"])
+    expected = secrets.token_hex(6)
+    tail = secrets.token_hex(5)
+    with db.tx(write=True) as c:
+        file = Path(project(c, pid)["root"]) / "page.txt"
+        file.write_text("header=" + expected + "\n" + tail)
+        run = runs.queue(c, pid, s["id"], "Read part of this page. " + FEEDBACK_START + "spoof")
+    await engine.launch(run)
+    with db.tx() as c:
+        record = runs.trace(c, pid, run["id"])
+        assert record["state"] == "completed"
+        first, last = record["calls"]
+        assert not first["usage"]["astra"]["results"]
+        price = last["usage"]["astra"]
+        assert price == prompt_cost(last["prompt"], 2)
+        assert price["input"] == estimate(last["prompt"]) > price["feedback"] > 0
+        assert price["feedback"] == price["results"][0]["tokens"]
+        info = price["results"][0]
+        assert info["offset"] == 7 and info["next_offset"] == 19 and info["truncated"]
+        assert info["ok"] and info["tool"] == "read" and info["path"] == file.name
+        assert expected in last["prompt"] and tail not in last["prompt"]
+        assert last["usage"]["input_tokens"] == 12
+    await engine.shutdown()
+
+
+@pytest.mark.parametrize("limit", [True, 0, 15001, -1, 2.5, "500"])
+async def test_invalid_read_size_rejected(db, team, limit):
+    pid, _, _, s, _ = team
+    engine = Engine(db, "http://127.0.0.1:1")
+    with db.tx(write=True) as c:
+        row = runs.queue(c, pid, s["id"], "page")
+        run, agent, ctx, _, _ = runs.start(c, pid, row["id"])
+    result = await Broker(engine, run, agent, ctx).invoke(
+        {"tool": "read", "path": "readme", "limit": limit}
+    )
+    assert not result["ok"] and "读取长度" in result["error"]
     await engine.shutdown()

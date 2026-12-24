@@ -14,7 +14,7 @@ from . import memory, runs, runtimes, workspace
 from .broker import Broker
 from .db import Database, Row, encode, event, get, insert, now, require, uid
 from .projects import BUSY, project
-from .protocol import MAX_CALLS, MAX_OUTPUT_CHARS, build_prompt, tool_request
+from .protocol import MAX_CALLS, MAX_OUTPUT_CHARS, build_prompt, prompt_cost, tool_request
 from .retrieval import stale_refs
 
 log = logging.getLogger("astra.engine")
@@ -117,12 +117,19 @@ class Engine:
     async def invoke(self, run: Row, step: int, prompt: str) -> str:
         rid, sid, pid = run["id"], run["session_id"], run["project_id"]
         call_id = uid("call")
+        metrics = prompt_cost(prompt, step)
         with self.db.tx(write=True) as c:
             insert(
                 c,
                 "calls",
                 dict(
-                    id=call_id, project_id=pid, run_id=rid, ordinal=step, prompt=prompt, created_at=now()
+                    id=call_id,
+                    project_id=pid,
+                    run_id=rid,
+                    ordinal=step,
+                    prompt=prompt,
+                    usage=encode({"astra": metrics}),
+                    created_at=now(),
                 ),
             )
             event(c, pid, "call.started", {"id": call_id, "step": step}, sid, rid)
@@ -184,7 +191,10 @@ class Engine:
                         with self.db.tx(write=True) as c:
                             event(c, pid, kind, {"call_id": call_id, **part}, sid, rid)
                             if kind == "usage":
-                                c.execute("UPDATE calls SET usage=? WHERE id=?", (encode(part), call_id))
+                                c.execute(
+                                    "UPDATE calls SET usage=? WHERE id=?",
+                                    (encode({**part, "astra": metrics}), call_id),
+                                )
             finally:
                 flush()
                 with self.db.tx(write=True) as c:

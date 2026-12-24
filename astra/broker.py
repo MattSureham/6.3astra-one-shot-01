@@ -333,16 +333,22 @@ class Broker:
         if tool == "read":
             offset = data.get("offset", 0)
             require(type(offset) is int, "文件偏移量必须为整数")
+            limit = data.get("limit", 4096)
+            require(
+                type(limit) is int and 1 <= limit <= MAX_TOOL_CHARS,
+                f"读取长度需在 1–{MAX_TOOL_CHARS} 个字符之间",
+            )
             info = await asyncio.to_thread(workspace.read_file, root, path, offset=offset)
             if path in self.baselines and self.baselines[path] != info["sha256"]:
                 self._forget_file(path)
                 if offset:
                     raise ValueError("分页读取时文件已变化，请从 offset=0 重新读取再处理冲突")
             self.baselines[path] = info["sha256"]
-            if len(info["text"]) > MAX_TOOL_CHARS:
+            info["offset"] = offset
+            if len(info["text"]) > limit:
                 info.update(
-                    text=info["text"][:MAX_TOOL_CHARS],
-                    next_offset=offset + MAX_TOOL_CHARS,
+                    text=info["text"][:limit],
+                    next_offset=offset + limit,
                     truncated=True,
                 )
             self.windows.setdefault(path, []).append((offset, info["next_offset"]))

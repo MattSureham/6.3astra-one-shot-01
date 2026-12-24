@@ -516,3 +516,34 @@ async def test_closed_proposal_cannot_be_reopened_in_same_run(monkeypatch, db, t
         assert timeline(c, pid, s["id"])["runs"][-1]["blocked_write"] == outcome
     assert f.read_text() == value
     await engine.shutdown()
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_queue_takes_a_fresh_snapshot_only_after_a_slot_is_available(
+    monkeypatch, db, team, cancel
+):
+    pid, _, _, _, session = team
+    engine = Engine(db, "http://127.0.0.1:1", parallel=1)
+    value = secrets.token_hex(8)
+    scripted(monkeypatch, ["finished"])
+    async with engine.pool:
+        with db.tx(write=True) as c:
+            row = runs.queue(c, pid, session["id"], "Use the current release label")
+        worker = engine.launch(row)
+        await asyncio.sleep(0)  # Let the injected worker attempt to acquire the only slot.
+        with db.tx(write=True) as c:
+            pending = runs.trace(c, pid, row["id"])
+            last = get(c, "sessions", pid, session["id"])["last_context_at"]
+            fact = remember(c, pid, key="current release label", text=value, kind="fact", pinned=True)
+        if cancel:
+            await engine.stop(pid, row["id"])
+    await asyncio.gather(worker, return_exceptions=True)
+    with db.tx() as c:
+        result = runs.trace(c, pid, row["id"])
+    assert pending["state"] == "queued" and pending["started_at"] is None and not last
+    assert not pending["calls"] and not pending["context"]
+    if cancel:
+        assert result["state"] == "interrupted" and not result["calls"] and not result["context"]
+    else:
+        assert result["state"] == "completed" and value in result["calls"][0]["prompt"]
+        assert fact["id"] in result["context"]["dependencies"]

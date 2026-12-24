@@ -79,14 +79,17 @@ class Engine:
 
     async def _run(self, pid: str, rid: str) -> None:
         try:
-            with self.db.tx(write=True) as c:
-                run, agent, ctx, text, _ = runs.start(c, pid, rid)
-            broker = Broker(self, run, agent, ctx)
             feedback = []
             for step in range(1, MAX_CALLS + 1):
-                prompt = build_prompt(agent, ctx, text, feedback)
                 async with self.pool:
+                    # A queued run has no prompt yet. Select knowledge only when
+                    # inference can start, including changes made during the wait.
+                    if step == 1:
+                        with self.db.tx(write=True) as c:
+                            run, agent, ctx, text, _ = runs.start(c, pid, rid)
+                        broker = Broker(self, run, agent, ctx)
                     broker.ensure_fresh()
+                    prompt = build_prompt(agent, ctx, text, feedback)
                     output = await self.invoke(run, step, prompt)
                 action = tool_request(output)
                 if not action:

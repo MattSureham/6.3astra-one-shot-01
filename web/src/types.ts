@@ -137,7 +137,24 @@ export type Call = {
   ordinal: number
   created_at: string
   ended_at: string | null
-  usage: { input_tokens?: number; output_tokens?: number }
+  usage: {
+    input_tokens?: number
+    output_tokens?: number
+    astra?: {
+      input: number
+      feedback: number
+      results: {
+        tool: string
+        ok: boolean | null
+        tokens: number
+        path?: string
+        sha256?: string
+        offset?: number
+        next_offset?: number
+        truncated?: boolean
+      }[]
+    }
+  }
 }
 export type Journal = {
   seq: number
@@ -171,6 +188,8 @@ export type Run = {
   model: string
   provider: string
   restricted: number
+  writes?: number | null
+  uncertain?: number
 }
 export type Trace = Run & {
   context: Partial<Packet>

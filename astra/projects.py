@@ -251,7 +251,12 @@ def timeline(c: Conn, pid: str, sid: str, before: int | None = None, limit: int 
         runs = c.execute(
             f"""SELECT id,agent_id,session_id,task_id,runtime,provider,model,state,error,
           input_id,output_id,created_at,ended_at,restricted,json_extract(context,'$.used') used,
-          json_extract(context,'$.budget') budget FROM runs WHERE project_id=? AND id IN ({marks})
+          json_extract(context,'$.budget') budget,
+          CASE WHEN json_extract(config,'$.access')='review' THEN
+            (SELECT count(*) FROM approvals ap WHERE ap.run_id=runs.id AND ap.state='approved')
+          END AS writes,
+          EXISTS(SELECT 1 FROM approvals ap WHERE ap.run_id=runs.id AND ap.state='uncertain') uncertain
+          FROM runs WHERE project_id=? AND id IN ({marks})
           ORDER BY created_at""",
             (pid, *run_ids),
         ).fetchall()

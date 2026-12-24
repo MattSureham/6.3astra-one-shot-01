@@ -870,6 +870,33 @@
   flex-shrink: 0;
 }
 /* Project context and inspector */
+.cost-turn {
+  font-size: 12px;
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+}
+.cost-turn .hint,
+.call-costs .hint {
+  margin: 5px 0 10px;
+}
+.cost-line {
+  background: var(--soft);
+  border-radius: 8px;
+  display: flex;
+  flex-direction: column;
+  padding: 9px;
+  width: 100%;
+  gap: 4px;
+  color: var(--sub);
+  margin-top: 5px;
+  text-align: left;
+}
+.cost-line:hover {
+  background: var(--tint);
+}
+.cost-line > span {
+  width: 100%;
+}
 .right-panel {
   background: var(--bg);
   border-left: 1px solid var(--line);

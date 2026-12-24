@@ -75,6 +75,16 @@ function RunButtons({ run }: { run: Run }) {
         <SquareTerminal size={13} />
         执行记录
       </button>
+      {run.writes != null && (
+        <button
+          type="button"
+          title="依据本地审批与写入记录统计，点击核对详情"
+          onClick={() => open({ type: 'trace', id: run.id })}
+        >
+          <ShieldCheck size={13} />
+          {run.uncertain ? '需核对文件' : run.writes ? '已批准写入 ' + run.writes + ' 次' : '未写入文件'}
+        </button>
+      )}
     </span>
   )
 }

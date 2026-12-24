@@ -28,7 +28,7 @@ import {
 import { api, formatDate, label, params, relative, useRemote } from './api'
 import { useHub } from './context'
 import { CopyButton, Empty, IconButton, Loading, Tag } from './ui'
-import type { FileEntry, Memory, Packet, PacketItem, Panel } from './types'
+import type { FileEntry, Memory, Packet, PacketItem, Panel, Trace } from './types'
 
 export function SidePanel() {
   const { panel, showPanel, setRight } = useHub()
@@ -259,6 +259,77 @@ function EvidenceRow({ item, index, stale }: { item: PacketItem; index: number; 
     </section>
   )
 }
+function CallCosts({ trace }: { trace: Trace }) {
+  const { open } = useHub()
+  const calls = trace.calls
+  if (!calls.length || !calls.every((call) => call.usage.astra)) return null
+  const total = calls.reduce((sum, c) => sum + c.usage.astra!.input, 0)
+  const reported = calls.every((c) => c.usage.input_tokens != null)
+    ? calls.reduce((sum, c) => sum + (c.usage.input_tokens || 0), 0)
+    : null
+  return (
+    <div className="panel-block call-costs">
+      <details open={calls.length > 1}>
+        <summary>整轮输入 · 约 {total.toLocaleString()} tokens</summary>
+        <p className="hint">含指令、请求、证据与工具反馈。多次调用会重复计入相同内容。</p>
+        {calls.map((c) => {
+          const cost = c.usage.astra!
+          return (
+            <div className="cost-turn" key={c.id}>
+              <div className="row">
+                <b>第 {c.ordinal} 次</b>
+                <span className="grow" />
+                <span>输入约 {cost.input.toLocaleString()}</span>
+              </div>
+              {!!cost.results.length && (
+                <p className="hint">其中工具反馈约 {cost.feedback.toLocaleString()}</p>
+              )}
+              {cost.results.map((item, i) => (
+                <button
+                  type="button"
+                  key={i}
+                  className="cost-line"
+                  onClick={() => open({ type: 'trace', id: trace.id })}
+                >
+                  <span className="row">
+                    <span className={item.ok ? '' : 'amber-ink'}>
+                      {label(item.tool)}
+                      {item.ok === false ? ' · 失败' : item.ok == null ? ' · 截短' : ''}
+                    </span>
+                    <span className="grow" />
+                    <span>{item.tokens.toLocaleString()}</span>
+                  </span>
+                  {item.path && (
+                    <span className="truncate" title={item.path}>
+                      {item.path}
+                    </span>
+                  )}
+                  {item.offset != null && (
+                    <span>
+                      字符 {item.offset}–{item.next_offset}
+                      {item.truncated ? ' · 仍有后文' : ''}
+                    </span>
+                  )}
+                  {item.sha256 && (
+                    <span className="truncate" title={item.sha256}>
+                      SHA-256 · {item.sha256.slice(0, 12)}…
+                    </span>
+                  )}
+                </button>
+              ))}
+            </div>
+          )
+        })}
+        {reported != null && (
+          <p className="hint">
+            运行时报告输入 {reported.toLocaleString()} tokens。模板和分词不同会产生差异。
+          </p>
+        )}
+      </details>
+    </div>
+  )
+}
+
 function Inspector() {
   const { trace, session, url, agent, open, inspect } = useHub()
   const [preview, setPreview] = useState<Packet>()
@@ -432,6 +503,7 @@ function Inspector() {
               ))}
             </div>
           ))}
+          {mode === 'actual' && trace && <CallCosts trace={trace} />}
           <div className="panel-block">
             <details>
               <summary>未采用的候选项 · {packet.omitted?.length || 0}</summary>

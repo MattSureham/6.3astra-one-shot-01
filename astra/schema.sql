@@ -116,6 +116,7 @@ CREATE TABLE IF NOT EXISTS approvals (
  result TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, resolved_at TEXT
 );
 CREATE INDEX IF NOT EXISTS approval_state ON approvals(project_id,state);
+CREATE INDEX IF NOT EXISTS approval_run ON approvals(run_id,state);
 CREATE TABLE IF NOT EXISTS events (
  seq INTEGER PRIMARY KEY AUTOINCREMENT, project_id TEXT NOT NULL REFERENCES projects(id),
  session_id TEXT, run_id TEXT, kind TEXT NOT NULL, data TEXT NOT NULL, created_at TEXT NOT NULL

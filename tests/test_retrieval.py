@@ -9,7 +9,7 @@ from astra.db import DomainError, now
 from astra.history import ingest
 from astra.importers import parse_history
 from astra.memory import remember
-from astra.projects import ProjectInput, create_project, message, set_archived, source
+from astra.projects import ProjectInput, create_project, create_session, message, set_archived, source
 from astra.retrieval import Scope, build_context, estimate, search
 
 
@@ -94,3 +94,37 @@ def test_import_preview_incremental_errors_and_trace(db, team):
         details = source(c, pid, evidence["id"])
         assert details["origin"]["raw"]["content"] == initial["messages"][0]["content"]
         assert details["origin"]["line"] == 1
+
+
+def test_topic_overlap_does_not_erase_distinct_knowledge_facets(db, team):
+    from astra import tasks
+    from astra.items import tokens
+
+    pid, author, reader, _, _ = team
+    for topic, heading, question in [
+        ("认证模块", "继续完成认证模块", "继续完成之前未完成的认证模块。"),
+        ("章节编排", "继续完成章节编排", "继续完成之前未完成的章节编排。"),
+        ("channel routing", "channel routing", "Resume channel routing."),
+    ]:
+        with db.tx(write=True) as c:
+            task = tasks.create_task(
+                c, pid, agent_id=author["id"], title=heading, text=heading + " protocol"
+            )
+            code = secrets.token_hex()
+            failure = secrets.token_hex()
+            remember(c, pid, key=topic + " · format", text=code, category="decision", kind="decision")
+            remember(c, pid, key=topic + " · issue", text=failure, category="failure", kind="fact")
+            session = create_session(c, pid, reader["id"], "Fresh")
+            for query in (
+                question,
+                question
+                + "根据现有项目证据给出交接清单，写出协议代号、当前工单编号以及必须避免的失败方案代号。用中文逐项列出精确原值，无需使用工具。",
+            ):
+                packet = build_context(c, pid, session["id"], query)
+                assert code in packet["rendered"] and failure in packet["rendered"]
+                assert task["id"] in packet["rendered"]
+    assert "协议" in tokens(
+        "继续完成之前未完成的认证模块。根据现有项目证据给出交接清单，写出协议代号、当前工单编号以及必须避免的失败方案代号。用中文逐项列出精确原值，无需使用工具。",
+        query=True,
+    )
+    assert len(tokens(" ".join(f"term{i}" for i in range(1000)), query=True)) <= 96

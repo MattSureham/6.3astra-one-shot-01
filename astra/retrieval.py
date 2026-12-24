@@ -403,8 +403,30 @@ def build_context(
     # of items already covers the request. Always retain explicit structural ties.
     best = max((r["score"] for r in ranked if "lexical" in r), default=0)
     floor = min(14, best / 2)
+    # Covering a keyword in a task description does not make a related
+    # decision or failure redundant. Keep one strongly linked record per
+    # facet when it shares most of a leading task's matched title.
+    query_terms = set(terms)
+    anchors = [
+        query_terms.intersection(tokens(r["title"]))
+        for r in ranked[:4]
+        if r["type"] == "task" and r.get("task_state") not in {"done", "cancelled"}
+    ]
     useful, low = [], []
+    matched_categories: set[str] = set()
     for row in ranked:
+        linked = False
+        if (
+            anchors
+            and row["type"] == "memory"
+            and row.get("kind") in {"instruction", "decision", "fact"}
+            and row.get("category") not in matched_categories
+        ):
+            title_terms = set(tokens(row["title"]))
+            linked = any(len(a & title_terms) >= max(2, math.ceil(0.7 * len(a))) for a in anchors)
+            if linked:
+                matched_categories.add(row["category"])
+                row["reasons"].append("与未完成任务的主题相符")
         structural = (
             row.get("pinned")
             or row.get("session_id") == sid
@@ -413,7 +435,7 @@ def build_context(
             or row["type"] == "workspace"
             or (cut and row.get("previous_id") and row["created_at"] > cut)
         )
-        if structural or row.get("_novel") or row["score"] >= floor:
+        if structural or linked or row.get("_novel") or row["score"] >= floor:
             useful.append(row)
         else:
             low.append({"id": row["id"], "title": row["title"], "reason": "关联较弱且未补充新关键词"})

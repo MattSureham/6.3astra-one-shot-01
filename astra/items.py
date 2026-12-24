@@ -40,7 +40,16 @@ def tokens(s: str, *, query: bool = False) -> list[str]:
     unique = list(dict.fromkeys(result))
     useful = [w for w in unique if w not in _STOPS]
     terms = useful or unique
-    return terms if len(terms) <= 42 else terms[:21] + terms[-21:]
+    if len(terms) <= 96:
+        return terms
+    # Keep more than just the two ends of a long request. Contiguous samples
+    # preserve adjacent Han bigrams, paths and identifier fragments.
+    middle = terms[24:-24]
+    sampled = []
+    for part in range(12):
+        start = part * (len(middle) - 4) // 11
+        sampled.extend(middle[start : start + 4])
+    return terms[:24] + sampled + terms[-24:]
 
 
 def index(c: Conn, seq: int, title: str, text: str) -> None:

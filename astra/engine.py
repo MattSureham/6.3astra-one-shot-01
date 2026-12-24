@@ -111,9 +111,10 @@ class Engine:
         output, pending, length = [], [], 0
         last = 0.0
         native_event = ""
+        utf16_offset = 0
 
         def flush():
-            nonlocal last
+            nonlocal last, utf16_offset
             if not pending:
                 return
             fragment = "".join(pending)
@@ -122,11 +123,17 @@ class Engine:
                     c,
                     pid,
                     "delta",
-                    {"call_id": call_id, "text": fragment, "native_event": native_event},
+                    {
+                        "call_id": call_id,
+                        "text": fragment,
+                        "native_event": native_event,
+                        "offset": utf16_offset,
+                    },
                     sid,
                     rid,
                 )
                 c.execute("UPDATE calls SET output=output||? WHERE id=?", (fragment, call_id))
+            utf16_offset += len(fragment.encode("utf-16-le")) // 2
             pending.clear()
             last = time.monotonic()
 

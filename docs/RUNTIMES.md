@@ -22,6 +22,8 @@ OLLAMA_NO_CLOUD=1 OLLAMA_NOPRUNE=1 OLLAMA_CONTEXT_LENGTH=32768 ollama serve
 
 `GET /api/runtimes` 并发探测 CLI 的 `--version` 和 Ollama 服务。CLI 的 `available` 表示能执行版本命令。具体模型是否能用还取决于本机内存、模型能力及 CLI 版本。某些 CLI 会额外插入自身的指令和元数据，应为这些内容及任务回复预留模型窗口。检查器中的检索预算与运行时报告的总输入用量含义不同。
 
+本地 Claude Code 子进程设置 [MAX_THINKING_TOKENS=0](https://code.claude.com/docs/en/env-vars)，请求关闭扩展思考，避免本机小模型长时间占住推理队列。这项参数能否生效取决于 CLI 和模型对兼容接口的实现。Astra 仍会执行超时和中断检查，已配置账号模式不传此参数。
+
 ### 使用已配置的接口
 
 `configured` 仅适用于 Codex、Claude Code、OpenCode。**选择后，任务和所选上下文可能发送到外部服务并产生费用。** 请核对提供方和模型，并在启动本机服务的终端配置所需登录信息。每次运行、任务启动和重试均要求明确确认。服务在入队事务内校验 `provider_consent` 中的 Agent ID、运行时、模型与 `updated_at` 修订时间。委派禁止自动启动外部提供方。不要把密钥填进界面的模型名称、Agent 指令、项目说明或聊天消息。

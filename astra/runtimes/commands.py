@@ -174,7 +174,13 @@ def claude(req: RuntimeRequest, home: Path, env: dict) -> tuple[list[str], tuple
         CLAUDE_CONFIG_DIR=str(home / ".claude"),
     )
     if req.provider == "local":
-        env.update(ANTHROPIC_BASE_URL=endpoint(req.ollama_url), ANTHROPIC_API_KEY="ollama")
+        # Keep local tool turns responsive on models that otherwise spend the
+        # entire deadline in extended thinking. No change to configured accounts.
+        env.update(
+            ANTHROPIC_BASE_URL=endpoint(req.ollama_url),
+            ANTHROPIC_API_KEY="ollama",
+            MAX_THINKING_TOKENS="0",
+        )
         args.append("--bare")
     else:
         inherit(

@@ -155,6 +155,10 @@ def test_local_builders_discard_global_tokens_and_flags(req, monkeypatch, kind):
     elif kind == "claude":
         assert args[args.index("--tools") + 1] == ""
         assert {"--bare", "--strict-mcp-config", "--no-session-persistence"} <= set(args)
+        assert env["MAX_THINKING_TOKENS"] == "0"
+        external = {}
+        commands.claude(replace(req, provider="configured"), req.cwd, external)
+        assert "MAX_THINKING_TOKENS" not in external
     else:
         assert "--pure" in args
         assert json.loads(env["OPENCODE_CONFIG_CONTENT"])["permission"] == {"*": "deny"}

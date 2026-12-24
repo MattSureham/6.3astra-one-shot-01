@@ -1,0 +1,172 @@
+"""Canonical evidence, visibility and the lexical projection used by search."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import unicodedata
+
+from .db import Conn, Row, encode, get, insert, now, require, uid
+
+# FTS5's default tokenizer treats a Han clause as one very long word.
+_LEXEMES = re.compile(r"[\u3400-\u9fff\uf900-\ufaff]+|[^\W_\u3400-\u9fff\uf900-\ufaff]+", re.UNICODE)
+_STOPS = frozenset(
+    """
+the with and for what are was our how this your can from into about that please you
+is have continue previous it in an to of a on be as do me would could using
+继续 之前 现在 这个 项目 我们 需要 根据 进行 关于 完成 之前 的是 什么 如何 以及 其中
+""".split()
+)
+
+
+def normalize(s: str) -> str:
+    return " ".join(unicodedata.normalize("NFKC", s).casefold().split())
+
+
+def digest(s: str) -> str:
+    return hashlib.sha256(s.encode("utf-8")).hexdigest()
+
+
+def tokens(s: str, *, query: bool = False) -> list[str]:
+    result = []
+    for word in _LEXEMES.findall(normalize(s)):
+        if ("\u3400" <= word[0] <= "\u9fff" or "\uf900" <= word[0] <= "\ufaff") and len(word) > 1:
+            result.extend(word[i : i + 2] for i in range(len(word) - 1))
+        else:
+            result.append(word[:96])
+    if not query:
+        return result
+    unique = list(dict.fromkeys(result))
+    useful = [w for w in unique if w not in _STOPS]
+    terms = useful or unique
+    return terms if len(terms) <= 42 else terms[:21] + terms[-21:]
+
+
+def index(c: Conn, seq: int, title: str, text: str) -> None:
+    c.execute(
+        "INSERT INTO terms(rowid,title,body) VALUES (?,?,?)",
+        (seq, " ".join(tokens(title)), " ".join(tokens(text[:120000]))),
+    )
+
+
+def visible_to(actor: Row, task_id: str | None = None) -> list[str]:
+    labels = ["agent:" + actor["id"], "role:" + actor["role"]]
+    if task_id:
+        labels.append("task:" + task_id)
+    return labels
+
+
+def check_audience(c: Conn, project: str, audience: list[str]) -> list[str]:
+    require(isinstance(audience, list) and len(audience) <= 100, "可见范围格式错误")
+    for token in audience:
+        require(isinstance(token, str), "可见范围格式错误")
+        if token == "owner":
+            continue
+        mode, sep, key = token.partition(":")
+        require(sep and 0 < len(key) <= 128, "可见范围格式错误")
+        if mode == "agent":
+            get(c, "agents", project, key)
+        elif mode == "task":
+            get(c, "tasks", project, key)
+        else:
+            require(mode == "role", "可见范围必须为角色、任务或 Agent")
+    return sorted(set(audience))
+
+
+def decode_item(record: Row) -> Row:
+    obj = dict(record)
+    obj["audience"] = json.loads(obj["audience"])
+    obj["metadata"] = json.loads(obj["metadata"])
+    return obj
+
+
+def add_item(
+    c: Conn,
+    project: str,
+    item_type: str,
+    title: str,
+    text: str,
+    *,
+    role: str = "",
+    agent: str | None = None,
+    session: str | None = None,
+    task: str | None = None,
+    run: str | None = None,
+    audience: list[str] | None = None,
+    created_at: str | None = None,
+    expires_at: str | None = None,
+    excluded: str = "",
+    metadata: Row | None = None,
+    parents: list[str] | None = None,
+    item_id: str | None = None,
+) -> Row:
+    item_id = item_id or uid({"memory": "mem", "task": "tsk", "message": "msg"}[item_type])
+    row = dict(
+        id=item_id,
+        project_id=project,
+        type=item_type,
+        title=title,
+        text=text,
+        role=role,
+        agent_id=agent,
+        session_id=session,
+        task_id=task,
+        run_id=run,
+        audience=encode(audience or []),
+        created_at=created_at or now(),
+        expires_at=expires_at,
+        excluded=excluded,
+        metadata=encode(metadata or {}),
+    )
+    insert(c, "items", row)
+    seq = c.execute("SELECT last_insert_rowid() n").fetchone()["n"]
+    index(c, seq, title, text)
+    if parents:
+        link(c, project, parents, item_id)
+    return decode_item({**row, "seq": seq})
+
+
+def link(c: Conn, project: str, parents: list[str], child: str) -> None:
+    c.executemany(
+        """
+      INSERT OR IGNORE INTO dependencies(parent_id,child_id)
+      SELECT id,? FROM items WHERE project_id=? AND id=? AND id<>?
+    """,
+        [(child, project, parent, child) for parent in set(parents)],
+    )
+
+
+def exclude(c: Conn, project: str, ids: list[str], reason: str, *, cascade: bool = True) -> None:
+    if not ids:
+        return
+    # Only raw material and its derived outputs are retired automatically. A human
+    # confirmation of a different decision establishes an independent authority.
+    marks = ",".join("?" for _ in ids)
+    c.execute(
+        f"UPDATE items SET excluded=? WHERE project_id=? AND id IN ({marks})", (reason, project, *ids)
+    )
+    if cascade:
+        c.execute(
+            f"""
+        WITH RECURSIVE affected(id) AS (
+          SELECT child_id FROM dependencies WHERE parent_id IN ({marks})
+          UNION
+          SELECT d.child_id FROM dependencies d JOIN affected a ON d.parent_id=a.id
+        )
+        UPDATE items SET excluded='stale_dependency'
+         WHERE project_id=? AND excluded='' AND id IN (SELECT id FROM affected)
+           AND (type<>'memory' OR id IN (SELECT id FROM knowledge WHERE kind IN ('proposal','inference','unverified')))
+        """,
+            (*ids, project),
+        )
+        c.execute(
+            """UPDATE knowledge SET state='revoked',changed_at=?,change_reason='上游证据已失效'
+         WHERE project_id=? AND state IN ('active','conflict') AND id IN
+           (SELECT id FROM items WHERE project_id=? AND type='memory' AND excluded='stale_dependency')""",
+            (now(), project, project),
+        )
+
+
+def restricted(audience: list[str], actor: Row, task: str | None = None) -> bool:
+    return bool(audience) and not set(visible_to(actor, task)).intersection(audience)

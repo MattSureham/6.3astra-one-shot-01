@@ -265,6 +265,7 @@ class Broker:
                 requester_session_id=self.sid,
                 private=self.ctx["restricted"],
                 file_scope=self.ctx.get("workspace_used", False),
+                deliverable=string(data, "deliverable", default="", limit=4096),
                 parents=self.parents,
             )
             derived_from_request(c, self.run, work["id"])

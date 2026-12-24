@@ -58,7 +58,19 @@ def edit_trial(t: Trial):
         f'without the key. Set new to "{after}". Never use write. Do not read additional pages. '
         "When the edit tool returns, report the applied value in one sentence and stop."
     )
-    queued = p.queue(session, request)
+    job = p.call(
+        "/tasks",
+        {
+            "title": "Switch palette",
+            "text": request,
+            "agent_id": worker["id"],
+            "session_id": session["id"],
+            "deliverable": path,
+            "start": True,
+        },
+    )
+    t.x["job"] = job
+    queued = job["run"]
     for _ in range(9):
         row = t.client.wait(p, queued["id"], until={"waiting"})
         if row["state"] != "waiting":
@@ -82,7 +94,8 @@ def edit_trial(t: Trial):
                 "response": p.call("/approvals/" + proposal["id"], {"approve": safe}),
             }
         )
-    t.capture("edit", p, row)
+    t.capture("edit", p, row, complete=False)
+    t.x["task"] = p.call("/tasks")[0]
     actual = file.read_bytes().decode()
     denied = p.agent("Reader", t.model, role="visitor", access="none")
     outsider = p.session(denied, "No files")
@@ -104,7 +117,7 @@ def edit_checks(data: Row) -> dict[str, bool]:
     proposals = x.get("reviews", [])
     calls = [e["data"] for e in r["events"] if e["kind"] == "tool.request"]
     approvals = r["approvals"]
-    return {
+    gates = {
         "disposable Git worktree": x["repo"] == {"git": 1, "branch": "release", "files": [x["path"]]}
         and [f["path"] for f in x["directory"]] == [x["path"]],
         "read window and no complete replacement": len(reads) == 1
@@ -121,7 +134,7 @@ def edit_checks(data: Row) -> dict[str, bool]:
         and calls[-1]["new"] == b
         and len(edits) == 1
         and edits[0]["ok"]
-        and b in r["reply"]["text"],
+        and b in r.get("reply", {}).get("text", ""),
         "single reviewed diff matches the original": len(proposals) == len(approvals) == 1
         and proposals[0]["approved"]
         and proposals[0]["state"] == "waiting"
@@ -143,3 +156,13 @@ def edit_checks(data: Row) -> dict[str, bool]:
         and b not in x["preview"]["rendered"]
         and any(i["id"] == r["output_id"] for i in x["owner_search"]),
     }
+    if "job" in x:
+        gates["verified task delivery"] = (
+            x["job"]["metadata"]["deliverable"] == x["path"]
+            and x["job"]["id"] == r["task_id"] == x["task"]["id"]
+            and x["task"]["state"] == "done"
+            and x["task"]["result_id"] == r["output_id"]
+            and len(approvals) == 1
+            and approvals[0]["result"]["file"]["sha256"] == x["actual_sha256"]
+        )
+    return gates

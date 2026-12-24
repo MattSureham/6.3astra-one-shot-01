@@ -618,6 +618,8 @@ function NewTask({ parent, target }: { parent?: Task; target?: Agent }) {
     [start, auto] = useState(false),
     [private_, lock] = useState(false)
   const [parentId, assign] = useState(parent?.id || '')
+  const [deliverable, setFile] = useState('')
+  const canWrite = state.agents.find((a) => a.id === member)?.access === 'review'
   if (!state.agents.some((a) => !a.archived)) return <AgentEditor />
   return (
     <Frame
@@ -634,6 +636,7 @@ function NewTask({ parent, target }: { parent?: Task; target?: Agent }) {
             text,
             agent_id: member,
             parent_id: parentId || null,
+            deliverable: canWrite ? deliverable.trim() : '',
             start,
             provider_consent: start ? providerConsent(state.agents.find((a) => a.id === member)) : undefined,
             private: private_,
@@ -683,6 +686,18 @@ function NewTask({ parent, target }: { parent?: Task; target?: Agent }) {
             </select>
           </label>
         </div>
+        {canWrite && (
+          <label>
+            交付文件 <span className="optional">选填</span>
+            <input
+              value={deliverable}
+              onChange={(e) => setFile(e.target.value)}
+              maxLength={4096}
+              placeholder="例如，src/editor.ts"
+            />
+            <small>填写相对路径后，只有本轮获批并写入该文件才会自动完成。你也可以手动验收。</small>
+          </label>
+        )}
         <Toggle value={private_} onChange={lock} title="私密任务" detail="仅分配到的 Agent 和本人可见。" />
         {start && state.agents.find((a) => a.id === member)?.provider === 'configured' && (
           <div className="warn">将交给此 Agent 的 CLI 提供方执行，可能产生费用。</div>
@@ -716,6 +731,7 @@ function TaskInfo({ id }: { id: string }) {
           <small>{formatDate(work.updated_at, true)}</small>
         </div>
         <h2>{work.title}</h2>
+        {work.metadata.deliverable && <p className="hint path">交付文件 · {work.metadata.deliverable}</p>}
         {work.text !== work.title && <p className="plain">{work.text}</p>}
         {work.excluded && <div className="warn">此任务依赖的证据已失效。请检查最新信息并创建后续任务。</div>}
         {parent && (
@@ -786,7 +802,7 @@ function TaskInfo({ id }: { id: string }) {
           ) : (
             <>
               <button className="btn" onClick={() => update('done')}>
-                标记完成
+                {work.metadata.deliverable ? '手动验收' : '标记完成'}
               </button>
               <button
                 disabled={!!work.excluded}

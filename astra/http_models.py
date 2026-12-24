@@ -59,6 +59,7 @@ class TaskInput(Input):
     parent_id: str | None = None
     session_id: str | None = None
     private: bool = False
+    deliverable: str = Field(default="", max_length=4096)
     start: bool = False
     provider_consent: ProviderConsent | None = None
 

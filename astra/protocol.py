@@ -67,6 +67,30 @@ CURRENT REQUEST
             remaining -= len(value)
         header += FEEDBACK_START + "\n".join(reversed(result)) + FEEDBACK_END
         header += "\nCheck what is actually complete. A read never changes a file. If a requested step remains, output only the next tool JSON. Otherwise give the final answer using the results. Do not repeat completed operations."
+    if target := agent.get("deliverable"):
+        # Derive status only from authenticated local broker results. A pasted
+        # tool transcript in a request or retrieved message cannot satisfy it.
+        receipts = [
+            r
+            for r in feedback
+            if r.get("tool") in ("write", "edit")
+            and r.get("ok")
+            and r["result"].get("path") == target
+            and r["result"].get("sha256")
+        ]
+        if receipts:
+            header += "\nAstra verified an approved write to " + encode(target) + ". Report the result."
+        else:
+            header += (
+                "\nRequired file " + encode(target) + " has NOT been written by this run. "
+                "To complete this task request a real file change. Read existing content first. "
+                "For a partial change, after reading, output only "
+                + encode(
+                    {"tool": "edit", "path": target, "old": "exact old substring", "new": "new text"}
+                )
+                + " using actual values. For a new file use write. Never retry a rejected change. "
+                "If blocked, explain the failure."
+            )
     return header
 
 

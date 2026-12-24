@@ -74,6 +74,9 @@ def queue(
         require(work["state"] in {"open", "failed", "interrupted"}, "任务正在执行或已结束", 409)
         require(not work["excluded"], "原任务依赖已失效，请根据最新信息创建后续任务", 409)
         require(can_access(c, Scope(pid, agent, task_id), [task_id]), "当前身份不能读取此任务", 403)
+        if deliverable := work["metadata"].get("deliverable"):
+            require(agent["access"] == "review", "交付文件需要允许提议编辑的负责人", 403)
+            agent["deliverable"] = deliverable
         private = private or needs_identity(work["audience"])
         provenance.append(task_id)
         if not text:
@@ -218,8 +221,24 @@ def finish(
     if state == "completed":
         require(text.strip(), "没有可用的正文")
         stale = stale_refs(c, pid, parents or [])
+        target = json.loads(run["config"]).get("deliverable")
         if stale:
             state, error = "interrupted", "执行期间引用的知识已失效。请使用更新后的上下文重试。"
+        elif (
+            target
+            and not c.execute(
+                """SELECT 1 FROM approvals WHERE project_id=? AND run_id=? AND state='approved'
+               AND operation='write' AND json_extract(payload,'$.path')=?
+               AND json_extract(result,'$.ok')=1 AND json_extract(result,'$.file.sha256') IS NOT NULL""",
+                (pid, rid, target),
+            ).fetchone()
+        ):
+            # A model's assertion is not an installation receipt. Retain its
+            # output for inspection without publishing it as a completed task.
+            state = "failed"
+            error = (
+                f"缺少交付文件 {target} 的本轮获批写入记录。请检查执行记录与实际文件后重试或手动验收。"
+            )
         else:
             audience = response_grants(run, ctx)
             output = message(

@@ -62,6 +62,11 @@ def _parts(path: str, *, directory: bool = False) -> list[str]:
     return parts
 
 
+def check_file_path(path: str) -> None:
+    """Validate a promised path without opening any file or creating directories."""
+    _parts(path)
+
+
 @contextmanager
 def _walk(start: int, parts: list[str], *, create: bool = False) -> Iterator[int]:
     """Open one component at a time. No user-controlled link is followed."""

@@ -330,3 +330,64 @@ async def test_invalid_read_size_rejected(db, team, limit):
     )
     assert not result["ok"] and "读取长度" in result["error"]
     await engine.shutdown()
+
+
+@pytest.mark.parametrize("outcome", ["imagined", "different", "rejected", "verified"])
+async def test_file_delivery_depends_on_verified_write(monkeypatch, db, team, outcome):
+    pid, a, _, s, _ = team
+    engine = Engine(db, "http://127.0.0.1:1")
+    claim = "Updated asset.txt as requested."
+    filename = "different.txt" if outcome == "different" else "asset.txt"
+    replies = [] if outcome == "imagined" else [{"tool": "write", "path": filename, "text": "published"}]
+    scripted(monkeypatch, [*replies, claim])
+    with db.tx(write=True) as c:
+        c.execute("UPDATE agents SET access='review' WHERE id=?", (a["id"],))
+        job = tasks.create_task(
+            c, pid, title="Deliver", agent_id=a["id"], session_id=s["id"], deliverable="asset.txt"
+        )
+        row = runs.queue(c, pid, s["id"], "", task_id=job["id"])
+        root = Path(project(c, pid)["root"])
+    worker = engine.launch(row)
+    if replies:
+        item = await until(db, pid, row["id"], "waiting")
+        await engine.decide(pid, item["approvals"][0]["id"], outcome != "rejected")
+    await worker
+    ok = outcome == "verified"
+    with db.tx() as c:
+        result = runs.trace(c, pid, row["id"])
+        after = tasks.task(c, pid, job["id"])
+        assert result["state"] == ("completed" if ok else "failed")
+        assert after["state"] == ("done" if ok else "failed")
+        assert after["result_id"] == result["output_id"]
+        assert bool(result["output_id"]) == ok
+        assert result["calls"][-1]["output"] == claim
+        assert (root / "asset.txt").exists() == ok
+        assert timeline(c, pid, s["id"])["runs"][-1]["writes"] == int(
+            outcome in ("different", "verified")
+        )
+        if not ok:
+            assert "缺少交付文件" in result["error"]
+            assert not search(c, Scope(pid), claim)
+    await engine.shutdown()
+
+
+def test_delivery_assignee_must_be_authorized_and_owner_can_accept(db, team):
+    pid, a, b, s, _ = team
+    with db.tx(write=True) as c:
+        params = dict(title="Deliver", agent_id=a["id"], session_id=s["id"])
+        with pytest.raises(DomainError):
+            tasks.create_task(c, pid, deliverable="asset.txt", **params)
+        c.execute("UPDATE agents SET access='review' WHERE id=?", (a["id"],))
+        for target in ("../asset.txt", ".env", "/tmp/out.txt"):
+            with pytest.raises(ValueError, match="禁止访问"):
+                tasks.create_task(c, pid, deliverable=target, **params)
+        job = tasks.create_task(c, pid, deliverable="asset.txt", **params)
+        assert job["metadata"]["deliverable"] == "asset.txt"
+        with pytest.raises(DomainError):
+            tasks.set_task(c, pid, job["id"], "open", reassign=b["id"])
+        with pytest.raises(DomainError):
+            tasks.set_task(c, pid, job["id"], "done", actor=a["id"])
+        c.execute("UPDATE agents SET access='read' WHERE id=?", (a["id"],))
+        with pytest.raises(DomainError):
+            runs.queue(c, pid, s["id"], "", task_id=job["id"])
+        assert tasks.set_task(c, pid, job["id"], "done")["state"] == "done"

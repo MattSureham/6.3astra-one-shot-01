@@ -207,6 +207,7 @@ function TaskCard({ work }: { work: Task }) {
           <small>{relative(work.updated_at)}</small>
         </div>
         <h3>{work.title}</h3>
+        {work.metadata.deliverable && <span className="hint path">交付 · {work.metadata.deliverable}</span>}
         {work.text !== work.title && <span className="clamp-3">{work.text}</span>}
         {(parent || work.requester_name) && (
           <span className="task-parent">

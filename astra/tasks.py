@@ -6,6 +6,7 @@ from .db import Conn, Row, encode, event, get, insert, now, one, require, uid
 from .items import FILE_GRANT, add_item, decode_item, needs_identity, require_file_access
 from .projects import BUSY, create_session, latest_session, message, project
 from .retrieval import Scope, can_access
+from .workspace import check_file_path
 
 TASK_SQL = """
 SELECT i.*, t.parent_id,t.requester_id,t.requester_session_id,t.state,t.result_id,t.updated_at,
@@ -59,6 +60,7 @@ def create_task(
     requester_session_id: str | None = None,
     private: bool = False,
     file_scope: bool = False,
+    deliverable: str = "",
     parents: list[str] | None = None,
 ) -> Row:
     project(c, pid, writable=True)
@@ -66,6 +68,10 @@ def create_task(
     require(isinstance(text, str) and len(text) <= 20000, "任务详情过长")
     who = get(c, "agents", pid, agent_id)
     require(not who["archived"], "不能向已归档的 Agent 分配任务")
+    if deliverable:
+        check_file_path(deliverable)
+        require(who["access"] == "review", "指定交付文件需要允许该 Agent 提议编辑", 403)
+        file_scope = True
     if requester_id:
         requester = get(c, "agents", pid, requester_id)
         require(
@@ -111,6 +117,7 @@ def create_task(
         audience=["agent:" + agent_id] if private else ([FILE_GRANT] if file_scope else []),
         item_id=key,
         parents=parents,
+        metadata={"deliverable": deliverable} if deliverable else {},
     )
     if file_scope:
         require_file_access(c, key)
@@ -137,11 +144,14 @@ def set_task(
     project(c, pid, writable=True)
     previous = task(c, pid, key)
     require(state in {"open", "done", "cancelled"}, "未知任务状态")
+    deliverable = previous["metadata"].get("deliverable")
     require(
         actor is None or actor in (previous["agent_id"], previous["requester_id"]),
         "无权限变更该任务",
         403,
     )
+    if deliverable and actor and state == "done":
+        require(previous["state"] == "done", "指定文件的任务需要通过真实写入或由用户手动验收", 403)
     require(
         not c.execute(
             "SELECT id FROM runs WHERE project_id=? AND task_id=? AND state IN (?,?,?,?)",
@@ -154,6 +164,8 @@ def set_task(
         require(not actor, "只有用户可以更换负责人", 403)
         new = get(c, "agents", pid, reassign)
         require(not new["archived"], "Agent 已经归档")
+        if deliverable:
+            require(new["access"] == "review", "交付文件需要允许提议编辑的负责人", 403)
         if new["access"] == "none":
             require(
                 not c.execute(
@@ -175,7 +187,7 @@ def set_task(
     c.execute("UPDATE tasks SET state=?,updated_at=? WHERE id=?", (state, now(), key))
     if state != "done":
         c.execute("UPDATE tasks SET result_id=NULL WHERE id=?", (key,))
-    event(c, pid, "task.changed", {"id": key, "state": state})
+    event(c, pid, "task.changed", {"id": key, "state": state, "actor": actor or "user"})
     return task(c, pid, key)
 
 

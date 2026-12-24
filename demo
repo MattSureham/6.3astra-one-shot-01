@@ -1,0 +1,5 @@
+#!/bin/sh
+# A separate local example, independent from the main Astra data directory.
+set -eu
+cd "$(dirname "$0")"
+exec ./start --demo "$@"

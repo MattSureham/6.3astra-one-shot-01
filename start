@@ -10,9 +10,11 @@ unset PYTHONPATH PYTHONHOME VIRTUAL_ENV
 export PYTHONNOUSERSITE=1
 with_dsh=0
 build_only=0
+demo=0
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --with-dsh) with_dsh=1; shift ;;
+        --demo) demo=1; shift ;;
         --build-only) build_only=1; shift ;;
         *) break ;;
     esac
@@ -73,4 +75,5 @@ if [ ! -f web/dist/index.html ] || [ "$build_only" = 1 ] || [ -n "$(find web/src
     npm run build --prefix web
 fi
 [ "$build_only" = 0 ] || exit 0
+if [ "$demo" = 1 ]; then exec .venv/bin/python -m scripts.demo "$@"; fi
 exec .venv/bin/python -m astra --auto-ollama "$@"

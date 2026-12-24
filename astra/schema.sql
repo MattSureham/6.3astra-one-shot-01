@@ -132,4 +132,11 @@ CREATE TABLE IF NOT EXISTS imported_records (
  import_id TEXT NOT NULL REFERENCES imports(id), external_id TEXT NOT NULL, item_id TEXT NOT NULL UNIQUE REFERENCES items(id),
  raw TEXT NOT NULL, line INTEGER NOT NULL, digest TEXT NOT NULL, PRIMARY KEY(import_id,external_id)
 );
+-- A generic transcript may lack a runtime session ID. Record aliases for
+-- the exact contents and for renames without reviving already retired text.
+CREATE TABLE IF NOT EXISTS import_aliases (
+ project_id TEXT NOT NULL REFERENCES projects(id), format TEXT NOT NULL,
+ alias TEXT NOT NULL, import_id TEXT NOT NULL REFERENCES imports(id),
+ PRIMARY KEY(project_id, format, alias)
+) WITHOUT ROWID;
 PRAGMA user_version = 1;

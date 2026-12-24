@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 
 from . import memory, runs, tasks, workspace
 from .db import Conn, Row, encode, event, get, require
-from .items import link, normalize, tokens
+from .items import derived_from_request, link, normalize, tokens
 from .projects import message, project
 from .protocol import MAX_TOOL_CHARS
 from .retrieval import Scope, budget_rows, can_access, estimate, search, stale_refs
@@ -38,12 +38,17 @@ class Broker:
         self.actions: set[str] = set()
 
     def ensure_fresh(self) -> None:
-        with self.db.tx() as c:
-            require(
-                not stale_refs(c, self.pid, self.parents),
-                "执行中引用的证据已失效，请使用最新上下文重试。",
-                409,
-            )
+        with self.db.tx(write=True) as c:
+            self._current(c)
+
+    def _current(self, c: Conn) -> None:
+        """Check freshness under the transaction that commits each tool action."""
+        memory.expire(c, self.pid)
+        require(
+            not stale_refs(c, self.pid, self.parents),
+            "执行中引用的证据已失效，请使用最新上下文重试。",
+            409,
+        )
 
     async def invoke(self, data: Row) -> Row:
         self.ensure_fresh()
@@ -72,6 +77,7 @@ class Broker:
             return self._search(string(data, "query", limit=1000))
         if tool == "tasks":
             with self.db.tx(write=True) as c:
+                self._current(c)
                 items, result = [], []
                 budget = min(self.agent["budget"], 1600)
                 for row in tasks.tasks(c, self.scope, limit=24):
@@ -103,6 +109,7 @@ class Broker:
             return await self._create(data, tool == "delegate")
         if tool == "set_task":
             with self.db.tx(write=True) as c:
+                self._current(c)
                 r = tasks.set_task(
                     c,
                     self.pid,
@@ -113,6 +120,7 @@ class Broker:
                 return {"id": r["id"], "state": r["state"]}
         if tool == "send":
             with self.db.tx(write=True) as c:
+                self._current(c)
                 target = tasks.resolve_agent(c, self.pid, string(data, "agent", limit=80))
                 require(
                     not self.ctx.get("private_input")
@@ -130,13 +138,14 @@ class Broker:
                     parents=self.parents,
                     task_id=self.run["task_id"],
                 )
+                derived_from_request(c, self.run, item["id"])
                 return {"message_id": item["id"], "to": target["name"]}
         raise ValueError("不支持该工具，请检查名称")
 
     def _search(self, query: str) -> Row:
         require(query.strip(), "请提供检索关键词")
         with self.db.tx(write=True) as c:
-            memory.expire(c, self.pid)
+            self._current(c)
             rows = search(c, self.scope, query, exclude_id=self.run["input_id"], limit=20)
             budget = min(1600, self.agent["budget"])
             items, _, content = budget_rows(
@@ -165,6 +174,7 @@ class Broker:
 
     def _remember(self, data: Row) -> Row:
         with self.db.tx(write=True) as c:
+            self._current(c)
             audience = ["agent:" + self.agent["id"]] if self.ctx["restricted"] else []
             source = message(
                 c,
@@ -202,6 +212,7 @@ class Broker:
 
     async def _create(self, data: Row, delegate: bool) -> Row:
         with self.db.tx(write=True) as c:
+            self._current(c)
             target = self.agent
             if delegate:
                 require(self.agent["orchestrator"], "需要编排权限", 403)
@@ -224,6 +235,7 @@ class Broker:
                 private=self.ctx["restricted"],
                 parents=self.parents,
             )
+            derived_from_request(c, self.run, work["id"])
             if not delegate:
                 return {"task_id": work["id"], "state": "open"}
             child = runs.queue(c, self.pid, work["session_id"], "", task_id=work["id"])
@@ -238,6 +250,7 @@ class Broker:
         # No inference slot or database lock is held while a child works.
         await self.engine.launch(child)
         with self.db.tx(write=True) as c:
+            self._current(c)
             work = tasks.task(c, self.pid, work["id"])
             if work["result_id"]:
                 output = get(c, "items", self.pid, work["result_id"])

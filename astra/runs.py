@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 
 from .db import Conn, Row, encode, event, get, insert, now, require, uid
-from .items import link
+from .items import derived_from_request, link
 from .memory import expire
 from .projects import BUSY, message, project
 from .retrieval import Scope, build_context, can_access, stale_refs
@@ -23,6 +23,7 @@ def queue(
     provider_consent: Row | None = None,
 ) -> Row:
     project(c, pid, writable=True)
+    expire(c, pid)
     session = get(c, "sessions", pid, sid)
     require(not session["imported"], "导入会话只读，请使用新会话", 409)
     agent = get(c, "agents", pid, session["agent_id"])
@@ -192,6 +193,7 @@ def finish(
     run = get(c, "runs", pid, rid)
     if run["state"] not in BUSY:
         return
+    expire(c, pid)
     sid, at = run["session_id"], now()
     output = None
     ctx = json.loads(run["context"])
@@ -216,6 +218,7 @@ def finish(
                 parents=[*parents, *conflicts],
                 excluded="conflict" if conflicts else "",
             )["id"]
+            derived_from_request(c, run, output)
             # Correcting a source also retires the paired prompt, which can contain
             # a partial answer or an obsolete value.
             link(c, pid, parents or [], run["input_id"])

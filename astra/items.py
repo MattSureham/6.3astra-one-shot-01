@@ -152,6 +152,19 @@ def link(c: Conn, project: str, parents: list[str], child: str) -> None:
     inherit_rules(c, parents, child)
 
 
+def derived_from_request(c: Conn, run: Row, item: str) -> None:
+    """Keep an invalidation edge separate from the grants of an addressed message.
+
+    The user's input is never search evidence while its run is in progress. Its
+    data still contributed to tasks, results and messages sent by this turn.
+    Those use their own checked audiences and the grants from their evidence.
+    """
+    c.execute(
+        "INSERT OR IGNORE INTO dependencies(parent_id,child_id) VALUES (?,?)",
+        (run["input_id"], item),
+    )
+
+
 def exclude(c: Conn, project: str, ids: list[str], reason: str, *, cascade: bool = True) -> None:
     if not ids:
         return
@@ -170,7 +183,7 @@ def exclude(c: Conn, project: str, ids: list[str], reason: str, *, cascade: bool
           SELECT d.child_id FROM dependencies d JOIN affected a ON d.parent_id=a.id
         )
         UPDATE items SET excluded='stale_dependency'
-         WHERE project_id=? AND excluded='' AND id IN (SELECT id FROM affected)
+         WHERE project_id=? AND excluded IN ('','conflict') AND id IN (SELECT id FROM affected)
            AND (type<>'memory' OR id IN (SELECT id FROM knowledge WHERE kind IN ('proposal','inference','unverified')))
         """,
             (*ids, project),

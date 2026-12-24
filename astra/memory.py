@@ -92,8 +92,22 @@ def _retire(c: Conn, project: str, key: str, state: str, reason: str, by: str | 
             (key, project),
         )
     ]
-    raw = [r for r in raw if get(c, "items", project, r)["type"] == "message"]
-    exclude(c, project, raw, "versioned_source")
+    # A source controls the entire raw turn including its prompt, paired
+    # replies and tool records. Those records can have different descendants.
+    if raw:
+        raw = [
+            r["id"]
+            for r in c.execute(
+                """WITH originals AS (
+                    SELECT id, run_id FROM items WHERE type='message' AND project_id=?
+                    AND id IN (SELECT value FROM json_each(?))
+                )
+                SELECT id FROM items WHERE project_id=? AND type='message' AND
+                 (id IN (SELECT id FROM originals) OR run_id IN (SELECT run_id FROM originals))""",
+                (project, encode(raw), project),
+            )
+        ]
+        exclude(c, project, raw, "versioned_source")
 
 
 def expire(c: Conn, project: str) -> int:
@@ -192,8 +206,9 @@ def remember(
     require(isinstance(reason, str) and len(reason) <= 4000, "原因过长")
     expire(c, project)
     base = memory(c, project, expected_id) if expected_id and not actor_id else None
-    if base and audience is None:
-        audience = base["audience"]
+    if resolve_id and not source_id:
+        source_id = resolve_id
+    inherited = audience is None
     category = category if category is not None else (base["category"] if base else "note")
     kind = kind if kind is not None else (base["kind"] if base else "fact")
     require(kind in KINDS and category in CATEGORIES, "未知知识类型或分类")
@@ -210,8 +225,12 @@ def remember(
         kind = kind if kind in {"inference", "proposal", "unverified"} else "unverified"
         pinned, expected_id, resolve_id = False, None, None
         audience = json.loads(source["audience"])
-    if audience is None and source:
-        audience = json.loads(source["audience"])
+    # Unspecified visibility must cover both the original and any new source.
+    # Multiple independent grants are ANDed by inherit_rules below.
+    if audience is None:
+        audience = (json.loads(source["audience"]) if source else []) or (
+            base["audience"] if base else []
+        )
     audience = check_audience(c, project, audience or [])
     require(expires_at is None or isinstance(expires_at, str), "无效有效期")
     until = timestamp(expires_at)
@@ -298,9 +317,9 @@ def remember(
     _source(c, project, new_id, source, actor_id, reason or ("Agent 提交" if actor_id else "用户录入"))
     if dependencies and actor_id:
         link(c, project, dependencies, row["id"])
-    if base and audience == base["audience"]:
+    if base and (inherited or audience == base["audience"]):
         inherit_rules(c, [base["id"]], new_id)
-    if source and not actor_id and audience == json.loads(source["audience"]):
+    if source and not actor_id and (inherited or audience == json.loads(source["audience"])):
         inherit_rules(c, [source["id"]], new_id)
     event(
         c,

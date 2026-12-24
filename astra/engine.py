@@ -10,7 +10,7 @@ import time
 from contextlib import aclosing
 from pathlib import Path
 
-from . import runs, runtimes, workspace
+from . import memory, runs, runtimes, workspace
 from .broker import Broker
 from .db import Database, Row, encode, event, get, insert, now, require, uid
 from .projects import BUSY, project
@@ -291,6 +291,7 @@ class Engine:
             require(item["state"] == "applying" and run["state"] == "waiting", "审批状态已变化", 409)
             draft = json.loads(item["payload"])
             root = project(c, pid, writable=True)["root"]
+            memory.expire(c, pid)
             changed = stale_refs(c, pid, runs.dependencies(json.loads(run["context"])))
             state, result = "rejected", {"ok": False, "error": "用户拒绝写入。不要重新提交同一修改。"}
             if approve and changed:

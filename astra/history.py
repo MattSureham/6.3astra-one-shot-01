@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 
 from .db import Conn, Row, encode, event, insert, now, require, uid
@@ -29,6 +30,29 @@ def ingest(
     existing = c.execute(
         "SELECT * FROM imports WHERE project_id=? AND format=? AND identity=?", (pid, fmt, identity)
     ).fetchone()
+    aliases = []
+    if not parsed["external_id"] and records:
+        # Stable across filenames, formatting changes and repeated previews.
+        # Never merge a different runtime's sessions by coincidental text.
+        fingerprint = hashlib.sha256()
+        for record in records:
+            identity_record = [record[k] for k in ("external_id", "role", "text", "timestamp")]
+            fingerprint.update(encode(identity_record).encode("utf-8") + b"\n")
+        aliases = ["content:" + fingerprint.hexdigest(), identity]
+        matches = c.execute(
+            """SELECT f.* FROM import_aliases a JOIN imports f ON f.id=a.import_id
+            WHERE a.project_id=? AND f.project_id=? AND a.format=? AND a.alias IN (?,?)""",
+            (pid, pid, fmt, *aliases),
+        ).fetchall()
+        for match in matches:
+            require(
+                not existing or existing["id"] == match["id"],
+                "文件名与内容指向不同会话，请显式指定会话 ID",
+                409,
+            )
+            existing = match
+        if existing:
+            identity = existing["identity"]
     title = (parsed["title"] or name)[:160]
     import_id, session_id = None, None
     imported = 0
@@ -102,6 +126,11 @@ def ingest(
                 line=record["line"],
                 digest=checksum,
             ),
+        )
+    if aliases and import_id and not preview:
+        c.executemany(
+            "INSERT OR IGNORE INTO import_aliases(project_id,format,alias,import_id) VALUES (?,?,?,?)",
+            [(pid, fmt, alias, import_id) for alias in aliases],
         )
     if imported and not preview:
         c.execute("UPDATE sessions SET updated_at=? WHERE id=?", (now(), session_id))

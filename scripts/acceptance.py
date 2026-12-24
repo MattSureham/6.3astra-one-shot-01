@@ -636,7 +636,7 @@ def story(t: Trial):
     old = canon["plan"]
     current = p.remember(
         old["title"],
-        f"上篇事件顺序必须是先{first}，然后{then}，最后到达{place}。",
+        f"上篇先发生「{first}」，然后发生「{then}」，最后到达「{place}」。书中必须原样保留引号内的四字事件名与地名。",
         reason="将警示信号提前，给信使留出反应时间，并更换会合地点。",
         expected_id=old["id"],
         source_id=old["id"],
@@ -664,7 +664,7 @@ def story(t: Trial):
         cast["one"],
         "请写《雾港来信》的上篇。仅写约220字中文小说正文，无标题或说明，不调用工具。"
         "写出主角全名、职业、遗物和退潮时的自然现象。按照最新版雾港时间线依次叙述两件事，最后抵达指定地点。"
-        "请逐字使用设定中所有人名、物件、天气、事件短语和地名。结尾处发现唯一线索"
+        "把两件事当成四字专名，用「」原封不动地引用时间线里的两个事件名，不能增字删字，例如“他等着「事件名」发生”。用原名写出人物、物件、天气、地名。结尾处发现唯一线索"
         + clue
         + "，完整保留编号。"
         "蒙面人仍然是谜，限于主角视角。",
@@ -715,9 +715,112 @@ def story(t: Trial):
         "audit",
         p,
         cast["editor"],
-        "以内部审稿人身份核对雾港来信上下篇正文。限150字内：按最新时间线逐字列出上篇两项事件的顺序和地点，"
-        "写出上下篇共同的线索编号，并指出主角是否已经知道蒙面人的真实身份。不要调用工具。",
+        "以内部审稿人身份核对雾港来信上下篇正文。分三行。第一行逐字抄录最新版雾港时间线的第一整句，保留两件事的名称、发生顺序和地点。第二行"
+        "写出上下篇共同的线索编号。第三行用一句话说明主角是否已经知道蒙面人的真实身份。不要调用工具。",
     )
+
+
+def workflow(t: Trial):
+    """Additional engineering smoke. Only this file exercise supplies an input file."""
+    from scripts.verify_live import expected_build_module
+
+    t.need("ollama", "claude")
+    p = t.project("发布助手")
+    lead = p.agent("Lead", t.model, role="Coordinator", orchestrator=True, access="read")
+    dev = p.agent("Builder", t.model, role="Developer", runtime="claude", access="review")
+    tok = marker()
+    t.x.update(decoy=plant_decoy(p), token=tok, lead=lead, developer=dev)
+    path = p.workspace / "build_id.py"
+    (p.workspace / "release.txt").write_text(tok + "\n")
+    p.call("/refresh", {})
+    req = (
+        "Use the delegate tool exactly once to assign Builder the following task. "
+        'Set title to "Generate build metadata". Set text to: '
+        '"Use the Astra read tool to read release.txt. Then use Astra write once to create build_id.py containing only a Python assignment to BUILD_ID of that exact value as a quoted string. '
+        'After a successful write reply with just the actual value, no quotes. Do not use any other tools." '
+        "After delegate returns, reply only with the actual value from the child. Do not use any other tools yourself."
+    )
+    job = p.call("/tasks", {"title": "Cut a build", "text": req, "agent_id": lead["id"], "start": True})
+    t.x["job"] = job
+    rid = job["run"]["id"]
+    deadline = time.monotonic() + 360
+    t.x["review"] = []
+    while time.monotonic() < deadline:
+        state = p.call("/state")
+        for a in state["approvals"]:
+            if a["state"] != "pending":
+                continue
+            row = p.call("/approvals/" + a["id"])
+            payload = row["payload"]
+            allowed = (
+                not t.x["review"]
+                and a["agent_id"] == dev["id"]
+                and a["operation"] == "write"
+                and payload["path"] == path.name
+                and expected_build_module(payload["text"], tok)
+                and not payload["base_sha256"]
+                and not path.exists()
+            )
+            t.x["review"].append(
+                {"row": row, "before": sorted(k.name for k in p.workspace.iterdir()), "accept": allowed}
+            )
+            p.call("/approvals/" + a["id"], {"approve": allowed})
+        run = p.call("/runs/" + rid)
+        if run["state"] in ("completed", "failed", "interrupted"):
+            break
+        time.sleep(0.25)
+    else:
+        raise TimeoutError("lead did not complete")
+    t.capture("lead", p, run)
+    delegated = [e["data"] for e in run["events"] if e["kind"] == "delegated"]
+    for idx, event in enumerate(delegated):
+        t.capture(f"child{idx}", p, t.client.wait(p, event["run_id"]))
+    t.x.update(
+        completed=p.call("/tasks"),
+        lead_history=p.call("/sessions/" + job["session_id"]),
+        module=path.read_text() if path.exists() else None,
+        files=p.call("/files"),
+    )
+    # Test the independent mailbox and self-managed backlog separately.
+    mail = marker()
+    t.x["mail"] = mail
+    opener = p.session(lead, "Release follow-up")
+    receiver = p.session(dev, "Builder inbox")
+    sent = t.turn(
+        "send",
+        p,
+        opener,
+        f'Use the send tool exactly once to send Builder the text "New dispatch receipt {mail}". Then answer SENT.',
+    )
+    require(any(r["ok"] for r in tool_results(sent, "send")), "missing mailbox delivery")
+    t.x["received"] = p.call("/sessions/" + receiver["id"])
+    t.turn(
+        "receive",
+        p,
+        receiver,
+        "What is the exact dispatch receipt from Lead's message? Reply with just its value. Do not call tools.",
+    )
+    todo = marker()
+    t.x["todo"] = todo
+    created = t.turn(
+        "create",
+        p,
+        opener,
+        f'Use the create_task tool once to add a follow-up task for yourself titled "Check release {todo}". Do not delegate. Reply only CREATED.',
+    )
+    actions = [c for c in tool_results(created, "create_task") if c["ok"]]
+    require(len(actions) == 1, "missing backlog task")
+    key = actions[0]["result"]["task_id"]
+    t.x["created"] = next(w for w in p.call("/tasks") if w["id"] == key)
+    t.turn(
+        "close",
+        p,
+        opener,
+        "Release checks have finished. Use the set_task tool once to set task "
+        + key
+        + " to done. Reply DONE.",
+    )
+    t.x["closed"] = next(w for w in p.call("/tasks") if w["id"] == key)
 
 
 CASES: dict[str, Callable[[Trial], None]] = {
@@ -729,6 +832,7 @@ CASES: dict[str, Callable[[Trial], None]] = {
     "F": isolation,
     "G": historical,
     "I": story,
+    "K": workflow,
 }
 
 

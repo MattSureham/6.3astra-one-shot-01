@@ -8,7 +8,7 @@ import re
 from pathlib import Path
 
 from astra.retrieval import estimate
-from scripts.live import Row, answer, tool_results
+from scripts.live import Row, answer, sha256, tool_results
 
 
 def delivered(run: Row) -> str:
@@ -96,6 +96,20 @@ def stream_matches(run: Row) -> bool:
         if value != call["output"]:
             return False
     return True
+
+
+def expected_build_module(text: str, token: str) -> bool:
+    """Accept one literal assignment. No model output is ever executed."""
+    import ast
+
+    if not text or len(text) > 100:
+        return False
+    try:
+        node = ast.parse(text)
+        wanted = ast.parse("BUILD_ID = " + repr(token))
+        return ast.dump(node) == ast.dump(wanted)
+    except (SyntaxError, ValueError):
+        return False
 
 
 def checks(data: Row) -> dict[str, bool]:
@@ -287,8 +301,6 @@ def checks(data: Row) -> dict[str, bool]:
             not x["active_search"] and any(old in e["text"] for e in x["archive_search"]),
         )
     if case == "E":
-        from scripts.live import sha256
-
         workers = [r["worker" + str(i)] for i in range(3)]
         gate(
             "independent agents and sessions",
@@ -594,6 +606,93 @@ def checks(data: Row) -> dict[str, bool]:
                     answer(audit),
                 )
             ),
+        )
+    if case == "K":
+        token, lead, child = x["token"], r["lead"], r["child0"]
+        parent = next(w for w in x["completed"] if w["id"] == x["job"]["id"])
+        sub = next(w for w in x["completed"] if w["id"] == child["task_id"])
+        calls = tool_results(lead, "delegate")
+        gate(
+            "orchestrator delegated once to independent CLI and session",
+            lead["runtime"] == "ollama"
+            and child["runtime"] == "claude"
+            and lead["config"]["orchestrator"]
+            and not child["config"]["orchestrator"]
+            and len(calls) == 1
+            and calls[0]["ok"]
+            and len(x["completed"]) == 2
+            and parent["id"] == sub["parent_id"]
+            and parent["session_id"] != sub["session_id"]
+            and sub["requester_id"] == lead["agent_id"] != child["agent_id"]
+            and sub["requester_session_id"] == lead["session_id"],
+        )
+        inputs = tool_results(child, "read")
+        gate(
+            "child read actual workspace input",
+            token not in lead["calls"][0]["prompt"]
+            and token not in child["calls"][0]["prompt"]
+            and len(inputs) == 1
+            and inputs[0]["ok"]
+            and inputs[0]["result"]["path"] == "release.txt"
+            and inputs[0]["result"]["text"] == token + "\n"
+            and token in child["calls"][1]["prompt"]
+            and not tool_results(lead, "read"),
+        )
+        writes = tool_results(child, "write")
+        gate(
+            "one diff approved before installing literal module",
+            len(x["review"]) == 1
+            and x["review"][0]["accept"]
+            and x["review"][0]["before"] == ["release.txt"]
+            and x["review"][0]["row"]["state"] == "pending"
+            and token in x["review"][0]["row"]["payload"]["diff"]
+            and x["review"][0]["row"]["payload"]["text"] == x["module"]
+            and expected_build_module(x["module"], token)
+            and len(writes) == 1
+            and writes[0]["ok"]
+            and writes[0]["result"]["sha256"] == sha256(x["module"])
+            and writes[0]["result"]["path"] == "build_id.py",
+        )
+        gate(
+            "result returned to parent, mailbox and task tree",
+            parent["state"] == sub["state"] == "done"
+            and parent["result_id"] == lead["output_id"]
+            and sub["result_id"] == child["output_id"]
+            and token in answer(child)
+            and token in answer(lead)
+            and calls[0]["result"]["result"] == answer(child)
+            and token in lead["calls"][-1]["prompt"]
+            and any(
+                m["role"] == "result" and m["task_id"] == sub["id"] and m["text"] == answer(child)
+                for m in x["lead_history"]["messages"]
+            ),
+        )
+        msg = tool_results(r["send"], "send")
+        gate(
+            "peer message delivered and acknowledged",
+            len(msg) == 1
+            and msg[0]["ok"]
+            and len(x["received"]["messages"]) == 1
+            and x["received"]["messages"][0]["role"] == "agent"
+            and x["received"]["messages"][0]["id"] == msg[0]["result"]["message_id"]
+            and x["mail"] in x["received"]["messages"][0]["text"]
+            and any(i["id"] == msg[0]["result"]["message_id"] for i in r["receive"]["context"]["items"])
+            and consumer(r["receive"], x["mail"], cross=False),
+        )
+        gate(
+            "agent created then closed an independent task",
+            any(
+                c["ok"] and c["result"]["task_id"] == x["created"]["id"]
+                for c in tool_results(r["create"], "create_task")
+            )
+            and any(
+                c["ok"] and c["result"]["id"] == x["closed"]["id"]
+                for c in tool_results(r["close"], "set_task")
+            )
+            and x["created"]["id"] == x["closed"]["id"]
+            and x["todo"] in x["created"]["title"]
+            and x["created"]["state"] == "open"
+            and x["closed"]["state"] == "done",
         )
     return result
 

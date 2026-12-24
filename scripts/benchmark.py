@@ -589,6 +589,12 @@ def trial(seed: int, size: int) -> Row:
             },
             "selected_max": max(s["count"] for s in samples),
             "changed_packets": sum("changed_evidence" in s for s in samples),
+            # Descriptive only. The preregistered gates are unchanged.
+            "macro_precision": statistics.mean(
+                sum(rank is not None for rank in s["ranks"].values()) / max(s["count"], 1)
+                for s in samples
+            ),
+            "mean_tokens": statistics.mean(s["used"] for s in samples),
         }
         failures = status(metrics)
         print(encode({"size": size, "metrics": metrics, "failures": failures}), flush=True)

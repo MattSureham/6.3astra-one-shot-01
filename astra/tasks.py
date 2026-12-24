@@ -21,12 +21,42 @@ def task(c: Conn, pid: str, key: str) -> Row:
     return decode_item(one(c, TASK_SQL + " WHERE i.project_id=? AND i.id=?", (pid, key)))
 
 
-def tasks(c: Conn, scope: Scope, *, limit: int = 250, offset: int = 0) -> list[Row]:
+def owner_index(c: Conn, pid: str) -> list[Row]:
+    """Small owner-only rows for the complete task tree, selectors and counts."""
+    return c.execute(
+        """SELECT i.id, i.title, i.agent_id, i.session_id, a.name agent_name, t.parent_id, t.state
+           FROM tasks t JOIN items i ON i.id=t.id JOIN agents a ON a.id=i.agent_id
+           WHERE t.project_id=? ORDER BY t.updated_at DESC, i.seq DESC""",
+        (pid,),
+    ).fetchall()
+
+
+def tasks(
+    c: Conn,
+    scope: Scope,
+    *,
+    limit: int = 250,
+    offset: int = 0,
+    agent_id: str | None = None,
+    hide_cancelled: bool = False,
+    query: str = "",
+) -> list[Row]:
     cond, args = scope.visibility() if not scope.actor else scope.sql()
+    if agent_id:
+        cond.append("i.agent_id=?")
+        args.append(agent_id)
+    if hide_cancelled:
+        cond.append("t.state <> 'cancelled'")
+    if query.strip():
+        cond.append("(instr(lower(i.title),lower(?)) OR instr(lower(i.text),lower(?)))")
+        args.extend([query.strip()] * 2)
     result = [
         decode_item(r)
         for r in c.execute(
-            TASK_SQL + " WHERE " + " AND ".join(cond) + " ORDER BY t.updated_at DESC LIMIT ? OFFSET ?",
+            TASK_SQL
+            + " WHERE "
+            + " AND ".join(cond)
+            + " ORDER BY t.updated_at DESC, i.seq DESC LIMIT ? OFFSET ?",
             (*args, limit, offset),
         )
     ]

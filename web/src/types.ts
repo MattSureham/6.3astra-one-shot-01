@@ -213,7 +213,7 @@ export type Snapshot = {
   agents: Agent[]
   sessions: Session[]
   cursor: number
-  tasks: Task[]
+  tasks: Pick<Task, 'id' | 'title' | 'agent_id' | 'session_id' | 'agent_name' | 'parent_id' | 'state'>[]
   memory: Memory[]
   approvals: Approval[]
   counts: Record<string, number>

@@ -20,7 +20,7 @@ def list_projects(c: Conn) -> list[Row]:
     return rows
 
 
-def state(c: Conn, pid: str) -> Row:
+def state(c: Conn, pid: str, *, compact: bool = False) -> Row:
     p = projects.project(c, pid)
     agents = c.execute(
         "SELECT * FROM agents WHERE project_id=? ORDER BY archived,created_at", (pid,)
@@ -57,7 +57,7 @@ def state(c: Conn, pid: str) -> Row:
         "sessions": sessions,
         "approvals": approvals,
         "cursor": cursor,
-        "tasks": tasks.tasks(c, Scope(pid)),
+        "tasks": tasks.owner_index(c, pid) if compact else tasks.tasks(c, Scope(pid)),
         "memory": memories,
         "counts": counts,
     }

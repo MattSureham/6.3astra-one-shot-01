@@ -160,3 +160,30 @@ def test_configured_consent_matches_one_snapshot_inside_transaction(team, db):
         assert trace["provider"] == "configured"
         assert any(e["kind"] == "provider.confirmed" and e["data"] == consent for e in trace["events"])
         assert not trace["calls"]  # Test queue validation only. Never launch a configured runtime.
+
+
+async def test_task_details_and_filter_pagination_are_project_bound(client):
+    async def make():
+        return (
+            "/api/projects/" + (await client.post("/api/projects", json={"name": "Shared"})).json()["id"]
+        )
+
+    root, other = await make(), await make()
+    a = (await client.post(root + "/agents", json={"name": "Agent"})).json()
+    first = (
+        await client.post(
+            root + "/tasks", json={"title": "Documentation", "agent_id": a["id"], "text": "% literal"}
+        )
+    ).json()
+    path = "/tasks/" + first["id"]
+    assert (await client.get(root + path)).json()["text"] == "% literal"
+    assert (await client.get(other + path)).status_code == 404
+    assert (await client.get(root + "/tasks", params={"q": "%", "limit": 1})).json()[0]["id"] == first[
+        "id"
+    ]
+    assert (await client.get(root + "/tasks", params={"offset": 1})).json() == []
+    assert (await client.get(other + "/tasks", params={"agent_id": a["id"]})).json() == []
+    compact = (await client.get(root + "/state?compact=true")).json()
+    assert compact["tasks"][0]["agent_name"] == a["name"] and "text" not in compact["tasks"][0]
+    assert (await client.patch(root + path, json={"state": "cancelled"})).json()["state"] == "cancelled"
+    assert (await client.get(root + "/tasks?hide_cancelled=true")).json() == []

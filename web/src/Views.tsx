@@ -35,19 +35,21 @@ function Pager({
   size,
   offset,
   set,
+  hasNext = count >= size,
 }: {
   count: number
   size: number
   offset: number
   set: (v: number) => void
+  hasNext?: boolean
 }) {
-  return count >= size || offset > 0 ? (
+  return hasNext || offset > 0 ? (
     <div className="pager">
       <IconButton disabled={!offset} title="上一页" onClick={() => set(Math.max(0, offset - size))}>
         <ChevronLeft size={14} />
       </IconButton>
       第 {offset / size + 1} 页
-      <IconButton disabled={count < size} title="下一页" onClick={() => set(offset + size)}>
+      <IconButton disabled={!hasNext} title="下一页" onClick={() => set(offset + size)}>
         <ChevronRight size={14} />
       </IconButton>
     </div>
@@ -247,12 +249,18 @@ function TaskCard({ work }: { work: Task }) {
   )
 }
 export function TasksPage() {
-  const { state, open } = useHub()
+  const { state, open, url, tick } = useHub()
   const [aid, choose] = useState(''),
     [cancelled, show] = useState(false)
-  const data = state.tasks.filter(
-    (t) => (!aid || t.agent_id === aid) && (cancelled || t.state !== 'cancelled'),
+  const [query, type] = useState('')
+  const q = useDebounced(query)
+  const [offset, page] = useState(0)
+  const size = 48
+  const { value, error } = useRemote<Task[]>(
+    url + '/tasks' + params({ agent_id: aid, q, hide_cancelled: !cancelled, offset, limit: size + 1 }),
+    tick,
   )
+  const data = value?.slice(0, size) ?? []
   const groups = [
     {
       name: '待开始',
@@ -276,7 +284,14 @@ export function TasksPage() {
           </button>
         </header>
         <div className="page-toolbar">
-          <select aria-label="按负责人过滤" value={aid} onChange={(e) => choose(e.target.value)}>
+          <select
+            aria-label="按负责人过滤"
+            value={aid}
+            onChange={(e) => {
+              choose(e.target.value)
+              page(0)
+            }}
+          >
             <option value="">全部成员</option>
             {state.agents.map((a) => (
               <option value={a.id} key={a.id}>
@@ -284,43 +299,75 @@ export function TasksPage() {
               </option>
             ))}
           </select>
+          <div className="search-box">
+            <Search size={15} />
+            <input
+              type="search"
+              maxLength={256}
+              aria-label="搜索任务"
+              placeholder="搜索任务标题或详情"
+              value={query}
+              onChange={(e) => {
+                type(e.target.value)
+                page(0)
+              }}
+            />
+          </div>
           <span className="grow" />
           <label className="check">
-            <input type="checkbox" checked={cancelled} onChange={(e) => show(e.target.checked)} />
+            <input
+              type="checkbox"
+              checked={cancelled}
+              onChange={(e) => {
+                show(e.target.checked)
+                page(0)
+              }}
+            />
             显示已取消
           </label>
         </div>
-        <div className="board">
-          {groups.map(({ name, Icon, list }) => (
-            <section key={name} className="board-col">
-              <header>
-                <Icon size={15} />
-                <b>{name}</b>
-                <span className="number">{list.length}</span>
-                <span className="grow" />
-                {name === '待开始' && (
-                  <IconButton title="添加待办" onClick={() => open({ type: 'task' })}>
-                    <Plus size={15} />
-                  </IconButton>
-                )}
-              </header>
-              {list.length ? (
-                list.map((t) => <TaskCard work={t} key={t.id} />)
-              ) : (
-                <div className="board-empty">
-                  {name === '待开始' ? (
-                    <button onClick={() => open({ type: 'task' })}>
-                      <Plus size={15} />
-                      添加待办
-                    </button>
-                  ) : (
-                    '暂无任务'
-                  )}
-                </div>
-              )}
-            </section>
-          ))}
-        </div>
+        {!value ? (
+          <Loading error={error} />
+        ) : (
+          <>
+            <Pager count={data.length} hasNext={value.length > size} size={size} offset={offset} set={page} />
+            {!value.length && (aid || q || offset > 0) ? (
+              <p className="hint">当前筛选下这一页没有任务。</p>
+            ) : (
+              <div className="board">
+                {groups.map(({ name, Icon, list }) => (
+                  <section key={name} className="board-col">
+                    <header>
+                      <Icon size={15} />
+                      <b>{name}</b>
+                      <span className="number">{list.length}</span>
+                      <span className="grow" />
+                      {name === '待开始' && (
+                        <IconButton title="添加待办" onClick={() => open({ type: 'task' })}>
+                          <Plus size={15} />
+                        </IconButton>
+                      )}
+                    </header>
+                    {list.length ? (
+                      list.map((t) => <TaskCard work={t} key={t.id} />)
+                    ) : (
+                      <div className="board-empty">
+                        {name === '待开始' ? (
+                          <button onClick={() => open({ type: 'task' })}>
+                            <Plus size={15} />
+                            添加待办
+                          </button>
+                        ) : (
+                          '暂无任务'
+                        )}
+                      </div>
+                    )}
+                  </section>
+                ))}
+              </div>
+            )}
+          </>
+        )}
       </div>
     </div>
   )

@@ -152,7 +152,7 @@ function Desk({
   const request = useRef(0)
   const refresh = useCallback(async () => {
     const num = ++request.current
-    const next = await api<Snapshot>(url + '/state')
+    const next = await api<Snapshot>(url + '/state?compact=true')
     if (num !== request.current) return
     setState(next)
     failed('')
@@ -219,6 +219,8 @@ function Desk({
       document.title = (session?.title ? session.title + ' · ' : '') + state.project.name + ' · Astra'
   }, [session?.title, state])
   const cursor = useRef<number | undefined>(undefined)
+  const activeSession = useRef(sid)
+  activeSession.current = sid
   if (cursor.current === undefined && state) cursor.current = state.cursor
   useEffect(() => {
     if (!loaded) return
@@ -262,14 +264,15 @@ function Desk({
         })
       } else if (record.kind !== 'status' && record.kind !== 'usage') {
         loadSoon()
-        if (record.kind === 'run.queued') chooseRun((prev) => (prev && record.session_id === sid ? '' : prev))
+        if (record.kind === 'run.queued')
+          chooseRun((prev) => (prev && record.session_id === activeSession.current ? '' : prev))
       }
     }
     return () => {
       clearTimeout(scheduled)
       source.close()
     }
-  }, [loaded, url, refresh, shared.refreshRuntime, sid])
+  }, [loaded, url, refresh, shared.refreshRuntime])
   const setPage = useCallback((next: Page) => {
     navigate(next)
     if (window.innerWidth < 820) setLeft(false)

@@ -179,11 +179,11 @@ def create_app(
             return projects.create_project(c, db.home, body)
 
     @api.get(PROJECT + "/state")
-    def get_state(pid: str):
+    def get_state(pid: str, compact: bool = False):
         with db.tx(write=True) as c:
             memory.expire(c, pid)
         with db.tx() as c:
-            return snapshot.state(c, pid)
+            return snapshot.state(c, pid, compact=compact)
 
     @api.patch(PROJECT)
     def rename_project(pid: str, body: m.RenameInput):
@@ -300,9 +300,29 @@ def create_app(
             return tasks.send(c, pid, **body.model_dump())
 
     @api.get(PROJECT + "/tasks")
-    def task_list(pid: str, offset: int = Query(0, ge=0), limit: int = Query(200, ge=1, le=500)):
+    def task_list(
+        pid: str,
+        offset: int = Query(0, ge=0, le=2**31 - 1),
+        limit: int = Query(200, ge=1, le=500),
+        agent_id: str | None = None,
+        hide_cancelled: bool = False,
+        q: str = Query("", max_length=256),
+    ):
         with db.tx() as c:
-            return tasks.tasks(c, Scope(pid), limit=limit, offset=offset)
+            return tasks.tasks(
+                c,
+                Scope(pid),
+                limit=limit,
+                offset=offset,
+                agent_id=agent_id,
+                hide_cancelled=hide_cancelled,
+                query=q,
+            )
+
+    @api.get(PROJECT + "/tasks/{key}")
+    def get_task(pid: str, key: str):
+        with db.tx() as c:
+            return tasks.task(c, pid, key)
 
     @api.post(PROJECT + "/tasks")
     async def new_task(pid: str, body: m.TaskInput):

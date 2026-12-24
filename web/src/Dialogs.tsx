@@ -18,7 +18,7 @@ import {
   TriangleAlert,
   Users,
 } from 'lucide-react'
-import { providerConsent, api, busy, formatDate, label } from './api'
+import { providerConsent, api, busy, formatDate, label, useRemote } from './api'
 import { useHub } from './context'
 import { defaultConfig, ProjectStart } from './ProjectStart'
 import {
@@ -27,6 +27,7 @@ import {
   CopyButton,
   Form,
   IconButton,
+  Loading,
   Modal,
   Options,
   RuntimeIcon,
@@ -709,8 +710,19 @@ function NewTask({ parent, target }: { parent?: Task; target?: Agent }) {
 }
 
 function TaskInfo({ id }: { id: string }) {
+  const { url, tick } = useHub()
+  const { value, error } = useRemote<Task>(url + '/tasks/' + id, tick)
+  if (!value)
+    return (
+      <Frame title="任务详情">
+        <Loading error={error} />
+      </Frame>
+    )
+  return <TaskDetails work={value} key={id} />
+}
+function TaskDetails({ work }: { work: Task }) {
   const { state, close, dismiss, open, act, url, goSession } = useHub()
-  const work = state.tasks.find((t) => t.id === id)!
+  const id = work.id
   const [member, set] = useState(work.agent_id)
   const children = state.tasks.filter((t) => t.parent_id === id)
   const parent = state.tasks.find((t) => t.id === work.parent_id)

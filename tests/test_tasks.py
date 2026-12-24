@@ -55,3 +55,21 @@ def test_peer_inbox_and_private_session(db, team):
         assert timeline(c, pid, s2["id"])["messages"][-1]["text"] == token
         assert search(c, Scope(pid, a), token)
         assert search(c, Scope(pid, b), token)
+
+
+def test_task_index_includes_older_work_without_unbounded_detail_payloads(db, team):
+    from astra.snapshot import state
+
+    pid, a, b, s1, _ = team
+    token = secrets.token_hex()
+    with db.tx(write=True) as c:
+        oldest = create_task(c, pid, title="Long running", text=token, agent_id=b["id"])
+        for i in range(257):
+            create_task(c, pid, title=f"Newer {i}", agent_id=a["id"], session_id=s1["id"])
+        view = state(c, pid, compact=True)
+        assert len(view["tasks"]) == 258
+        assert all("text" not in t and "result" not in t for t in view["tasks"])
+        assert view["tasks"][-1]["id"] == oldest["id"]
+        assert tasks(c, Scope(pid), offset=257, limit=10)[0]["id"] == oldest["id"]
+        assert tasks(c, Scope(pid), agent_id=b["id"], query=token)[0]["id"] == oldest["id"]
+        assert tasks(c, Scope(pid), agent_id=a["id"], query=token) == []

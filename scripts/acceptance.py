@@ -30,6 +30,7 @@ from scripts.live import (
     sha256,
     tool_results,
 )
+from scripts.workspace_trial import edit_trial
 
 
 def marker() -> str:
@@ -833,6 +834,7 @@ CASES: dict[str, Callable[[Trial], None]] = {
     "G": historical,
     "I": story,
     "K": workflow,
+    "L": edit_trial,
 }
 
 

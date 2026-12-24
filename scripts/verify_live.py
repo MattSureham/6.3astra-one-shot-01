@@ -694,6 +694,10 @@ def checks(data: Row) -> dict[str, bool]:
             and x["created"]["state"] == "open"
             and x["closed"]["state"] == "done",
         )
+    if case == "L":
+        from scripts.workspace_trial import edit_checks
+
+        result.update(edit_checks(data))
     return result
 
 

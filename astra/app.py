@@ -328,7 +328,7 @@ def create_app(
     def write_knowledge(pid: str, body: m.KnowledgeInput):
         with db.tx(write=True) as c:
             projects.project(c, pid, writable=True)
-            return memory.remember(c, pid, **body.model_dump())
+            return memory.remember(c, pid, **body.model_dump(exclude_unset=True))
 
     @api.get(PROJECT + "/memory/{key}")
     def read_knowledge(pid: str, key: str):

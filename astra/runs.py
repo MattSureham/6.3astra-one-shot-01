@@ -8,7 +8,7 @@ from .db import Conn, Row, encode, event, get, insert, now, require, uid
 from .items import link
 from .memory import expire
 from .projects import BUSY, message, project
-from .retrieval import build_context, stale_refs
+from .retrieval import Scope, build_context, can_access, stale_refs
 from .tasks import finish_task, task
 
 
@@ -27,6 +27,8 @@ def queue(
         "会话正在执行，请先中断或新建另一条会话",
         409,
     )
+    private = bool(session["private"])
+    provenance = []
     if retry_of:
         old = get(c, "runs", pid, retry_of)
         require(
@@ -34,14 +36,26 @@ def queue(
             "只能重试本会话已中断或失败的执行",
             409,
         )
-        if not text:
-            text = get(c, "items", pid, old["input_id"])["text"]
         task_id = old["task_id"]
+        private = private or bool(old["restricted"])
+        if not text:
+            original = get(c, "items", pid, old["input_id"])
+            require(
+                can_access(c, Scope(pid, agent, task_id), [original["id"]])
+                and not stale_refs(c, pid, dependencies(json.loads(old["context"]))),
+                "原请求已转为知识、引用已失效或权限已变化。请核对历史后输入新的请求。",
+                409,
+            )
+            text = original["text"]
+            provenance.append(original["id"])
     if task_id:
         work = task(c, pid, task_id)
         require(work["session_id"] == sid and work["agent_id"] == agent["id"], "任务与会话不匹配")
         require(work["state"] in {"open", "failed", "interrupted"}, "任务正在执行或已结束", 409)
         require(not work["excluded"], "原任务依赖已失效，请根据最新信息创建后续任务", 409)
+        require(can_access(c, Scope(pid, agent, task_id), [task_id]), "当前身份不能读取此任务", 403)
+        private = private or bool(work["audience"])
+        provenance.append(task_id)
         if not text:
             text = (
                 work["title"] if work["text"] == work["title"] else work["title"] + "\n" + work["text"]
@@ -51,10 +65,23 @@ def queue(
         isinstance(text, str) and 0 < len(text.strip()) <= 32000 and "\x00" not in text,
         "请求需为 1–32000 个有效字符",
     )
-    if session["title"] == "新会话":
+    if session["title"] == "新会话" and not private:
         c.execute("UPDATE sessions SET title=? WHERE id=?", (text.strip().splitlines()[0][:60], sid))
     rid = uid("run")
-    incoming = message(c, pid, sid, "user", text, run=rid, task=task_id)
+    # The user can see their own input immediately. Other agents must wait until
+    # new context and all tools have contributed their visibility constraints.
+    incoming = message(
+        c,
+        pid,
+        sid,
+        "user",
+        text,
+        run=rid,
+        task=task_id,
+        excluded="in_progress",
+        parents=provenance,
+        audience=["agent:" + agent["id"]] if private else [],
+    )
     row = dict(
         id=rid,
         project_id=pid,
@@ -63,6 +90,7 @@ def queue(
         task_id=task_id,
         input_id=incoming["id"],
         retry_of=retry_of,
+        restricted=int(private),
         state="queued",
         runtime=agent["runtime"],
         provider=agent["provider"],
@@ -84,6 +112,14 @@ def start(c: Conn, pid: str, rid: str) -> tuple[Row, Row, Row, str, list[Row]]:
     text = get(c, "items", pid, run["input_id"])["text"]
     ctx = build_context(c, pid, sid, text, task_id=run["task_id"], exclude_id=run["input_id"])
     ctx["tool_context"] = []
+    ctx["private_input"] = bool(run["restricted"])
+    ctx["restricted"] = ctx["restricted"] or ctx["private_input"]
+    initial = [item["id"] for item in ctx["items"] if item["type"] != "workspace"]
+    if run["task_id"] and run["task_id"] not in initial:
+        initial.append(run["task_id"])
+    ctx["dependencies"] = initial
+    ctx["conflicts"] = []
+    link(c, pid, initial, run["input_id"])
     ctx["team"] = team = c.execute(
         """SELECT id,name,role,orchestrator FROM agents
           WHERE project_id=? AND archived=0 AND id<>? ORDER BY name LIMIT 60""",
@@ -113,6 +149,15 @@ def restrict_run(c: Conn, run: Row) -> None:
     )
 
 
+def dependencies(ctx: Row) -> list[str]:
+    if "dependencies" in ctx:
+        return ctx["dependencies"]
+    # Compatibility with runs created before explicit tool provenance.
+    return [i["id"] for i in ctx.get("items", []) if i["type"] != "workspace"] + [
+        i["id"] for tool in ctx.get("tool_context", []) for i in tool.get("items", [])
+    ]
+
+
 def finish(
     c: Conn,
     pid: str,
@@ -128,6 +173,9 @@ def finish(
         return
     sid, at = run["session_id"], now()
     output = None
+    ctx = json.loads(run["context"])
+    parents = list(dict.fromkeys([*(parents or []), *dependencies(ctx)]))
+    conflicts = ctx.get("conflicts", [])
     if state == "completed":
         require(text.strip(), "没有可用的正文")
         stale = stale_refs(c, pid, parents or [])
@@ -144,11 +192,19 @@ def finish(
                 task=run["task_id"],
                 run=rid,
                 audience=audience,
-                parents=parents,
+                parents=[*parents, *conflicts],
+                excluded="conflict" if conflicts else "",
             )["id"]
             # Correcting a source also retires the paired prompt, which can contain
             # a partial answer or an obsolete value.
             link(c, pid, parents or [], run["input_id"])
+    if stale_refs(c, pid, parents):
+        release = "stale_dependency"
+    else:
+        release = "conflict" if conflicts else ""
+    c.execute(
+        "UPDATE items SET excluded=? WHERE id=? AND excluded='in_progress'", (release, run["input_id"])
+    )
     c.execute(
         "UPDATE runs SET state=?,error=?,output_id=?,ended_at=? WHERE id=?",
         (state, error, output, at, rid),
@@ -197,9 +253,7 @@ def trace(c: Conn, pid: str, rid: str) -> Row:
     r = get(c, "runs", pid, rid)
     r["context"] = json.loads(r["context"])
     r["config"] = json.loads(r["config"])
-    ids = [x["id"] for x in r["context"].get("items", [])]
-    for tool in r["context"].get("tool_context", []):
-        ids.extend(i["id"] for i in tool.get("items", []))
+    ids = dependencies(r["context"])
     r["stale"] = stale_refs(c, pid, ids)
     r["calls"] = c.execute(
         "SELECT * FROM calls WHERE project_id=? AND run_id=? ORDER BY ordinal", (pid, rid)

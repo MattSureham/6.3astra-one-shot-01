@@ -8,10 +8,10 @@ from typing import TYPE_CHECKING
 
 from . import memory, runs, tasks, workspace
 from .db import Conn, Row, encode, event, get, require
-from .items import normalize, tokens
+from .items import link, normalize, tokens
 from .projects import message, project
 from .protocol import MAX_TOOL_CHARS
-from .retrieval import Scope, budget_rows, estimate, search, stale_refs
+from .retrieval import Scope, budget_rows, can_access, estimate, search, stale_refs
 
 if TYPE_CHECKING:
     from .engine import Engine
@@ -33,7 +33,7 @@ class Broker:
         self.run, self.agent, self.ctx = run, agent, ctx
         self.pid, self.rid, self.sid = run["project_id"], run["id"], run["session_id"]
         self.scope = Scope(self.pid, agent, run["task_id"])
-        self.parents = [r["id"] for r in ctx["items"] if r["type"] != "workspace"]
+        self.parents = ctx["dependencies"]
         self.baselines: dict[str, str] = {}
         self.actions: set[str] = set()
 
@@ -60,6 +60,12 @@ class Broker:
         return result
 
     async def _execute(self, tool: str, data: Row):
+        if self.ctx.get("conflicts"):
+            require(
+                tool in {"search", "list", "tasks", "grep", "read"},
+                "待核实的冲突不得触发进一步写入或委派",
+                409,
+            )
         if tool in {"read", "grep", "list", "write"}:
             return await self._file(tool, data)
         if tool == "search":
@@ -106,9 +112,15 @@ class Broker:
                 )
                 return {"id": r["id"], "state": r["state"]}
         if tool == "send":
-            require(not self.ctx["restricted"], "此轮包含受限上下文，不能转发消息", 403)
             with self.db.tx(write=True) as c:
                 target = tasks.resolve_agent(c, self.pid, string(data, "agent", limit=80))
+                require(
+                    not self.ctx.get("private_input")
+                    and not self.ctx.get("conflicts")
+                    and can_access(c, Scope(self.pid, target), self.parents),
+                    "目标成员无权读取本轮的全部来源，不能转发",
+                    403,
+                )
                 item = tasks.send(
                     c,
                     self.pid,
@@ -145,6 +157,10 @@ class Broker:
             "used": sum(i["tokens"] for i in items),
         }
         self.ctx["tool_context"].append(snapshot)
+        self._persist(c)
+
+    def _persist(self, c: Conn) -> None:
+        link(c, self.pid, self.parents, self.run["input_id"])
         c.execute("UPDATE runs SET context=? WHERE id=?", (encode(self.ctx), self.rid))
 
     def _remember(self, data: Row) -> Row:
@@ -177,7 +193,11 @@ class Broker:
                 dependencies=self.parents,
             )
             if r["state"] == "active":
-                self.parents.append(r["id"])
+                if r["id"] not in self.parents:
+                    self.parents.append(r["id"])
+            else:
+                self.ctx["conflicts"].append(r["id"])
+            self._persist(c)
             return {"id": r["id"], "status": r["outcome"], "kind": r["kind"], "confirmed": False}
 
     async def _create(self, data: Row, delegate: bool) -> Row:
@@ -217,7 +237,7 @@ class Broker:
             )
         # No inference slot or database lock is held while a child works.
         await self.engine.launch(child)
-        with self.db.tx() as c:
+        with self.db.tx(write=True) as c:
             work = tasks.task(c, self.pid, work["id"])
             if work["result_id"]:
                 output = get(c, "items", self.pid, work["result_id"])
@@ -228,6 +248,7 @@ class Broker:
                         "result": "结果受限，待用户查看",
                     }
                 self.parents.append(output["id"])
+                self._persist(c)
                 return {
                     "task_id": work["id"],
                     "state": work["state"],

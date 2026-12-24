@@ -28,9 +28,9 @@ def build_prompt(agent: Row, ctx: Row, request: str, feedback: list[Row]) -> str
         ]
     if agent["access"] == "review":
         tools += ['{"tool":"write","path":"relative path","text":"entire revised file"}']
-    if ctx["team"] and not ctx["restricted"]:
+    if ctx["team"] and not ctx.get("private_input"):
         tools += ['{"tool":"send","agent":"name","text":"message"}']
-        if agent["orchestrator"]:
+        if agent["orchestrator"] and not ctx["restricted"]:
             tools += ['{"tool":"delegate","agent":"name","title":"title","text":"task"}']
     header = f"""Astra project agent: {agent["name"]} ({agent["role"]}).
 {agent["instructions"]}

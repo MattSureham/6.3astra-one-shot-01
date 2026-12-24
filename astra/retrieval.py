@@ -46,7 +46,11 @@ class Scope:
                 "(i.audience='[]' OR EXISTS(SELECT 1 FROM json_each(i.audience) "
                 "WHERE value IN (SELECT value FROM json_each(?))))"
             )
-            args.append(encode(labels))
+            conditions.append("""NOT EXISTS (
+              SELECT 1 FROM inherited_rules v WHERE v.item_id=i.id AND NOT EXISTS (
+                SELECT 1 FROM json_each(v.labels) WHERE value IN (SELECT value FROM json_each(?))
+              ))""")
+            args.extend([encode(labels), encode(labels)])
         return conditions, args
 
     def sql(self, include_history: bool = False) -> tuple[list[str], list]:
@@ -55,6 +59,20 @@ class Scope:
             conditions += ["i.excluded=''", "(i.expires_at IS NULL OR i.expires_at>?)"]
             args.append(now())
         return conditions, args
+
+
+def can_access(c: Conn, scope: Scope, ids: list[str]) -> bool:
+    if not ids:
+        return True
+    conditions, args = scope.sql()
+    values = list(set(ids))
+    n = c.execute(
+        "SELECT COUNT(*) n FROM items i WHERE "
+        + " AND ".join(conditions)
+        + " AND i.id IN (SELECT value FROM json_each(?))",
+        (*args, encode(values)),
+    ).fetchone()["n"]
+    return n == len(values)
 
 
 def _excerpt(text: str, terms: list[str], size: int = 1100) -> str:
@@ -324,8 +342,10 @@ def build_context(
     p = project(c, pid)
     session = get(c, "sessions", pid, sid)
     actor = get(c, "agents", pid, session["agent_id"])
+    task_restricted = False
     if task_id:
         task = get(c, "items", pid, task_id)
+        task_restricted = task["audience"] != "[]"
         require(
             task["type"] == "task" and task["agent_id"] == actor["id"], "任务未指派给当前 Agent", 403
         )
@@ -422,7 +442,9 @@ def build_context(
         "omitted": omitted,
         "retired": retired,
         "rendered": rendered,
-        "restricted": bool(session["private"] or any(r["audience"] for r in selected)),
+        "restricted": bool(
+            session["private"] or task_restricted or any(r["audience"] for r in selected)
+        ),
     }
 
 

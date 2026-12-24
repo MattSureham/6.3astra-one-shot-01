@@ -6,7 +6,7 @@ import json
 from datetime import UTC, datetime
 
 from .db import Conn, DomainError, Row, encode, event, get, insert, now, one, require, uid
-from .items import add_item, check_audience, decode_item, digest, exclude, link, normalize
+from .items import add_item, check_audience, decode_item, digest, exclude, inherit_rules, link, normalize
 
 KINDS = {"fact", "instruction", "decision", "proposal", "inference", "unverified"}
 CATEGORIES = {
@@ -165,18 +165,21 @@ def list_memory(
     ]
 
 
+_INHERIT = object()
+
+
 def remember(
     c: Conn,
     project: str,
     *,
     key: str,
     text: str,
-    category: str = "note",
-    kind: str = "fact",
+    category: str | None = None,
+    kind: str | None = None,
     reason: str = "",
     audience: list[str] | None = None,
-    expires_at: str | None = None,
-    pinned: bool = False,
+    expires_at: str | None | object = _INHERIT,
+    pinned: bool | None = None,
     expected_id: str | None = None,
     source_id: str | None = None,
     actor_id: str | None = None,
@@ -187,8 +190,17 @@ def remember(
     require(isinstance(key, str) and 0 < len(key.strip()) <= 160, "知识标题需为 1–160 个字符")
     require(isinstance(text, str) and 0 < len(text.strip()) <= 20000, "知识内容需为 1–20000 个字符")
     require(isinstance(reason, str) and len(reason) <= 4000, "原因过长")
-    require(kind in KINDS and category in CATEGORIES, "未知知识类型或分类")
     expire(c, project)
+    base = memory(c, project, expected_id) if expected_id and not actor_id else None
+    if base and audience is None:
+        audience = base["audience"]
+    category = category if category is not None else (base["category"] if base else "note")
+    kind = kind if kind is not None else (base["kind"] if base else "fact")
+    require(kind in KINDS and category in CATEGORIES, "未知知识类型或分类")
+    if expires_at is _INHERIT:
+        expires_at = base["expires_at"] if base else None
+    if pinned is None:
+        pinned = bool(base and base["pinned"])
     key, text = key.strip(), text.strip()
     norm = normalize(key)
     source = get(c, "items", project, source_id) if source_id else None
@@ -201,6 +213,7 @@ def remember(
     if audience is None and source:
         audience = json.loads(source["audience"])
     audience = check_audience(c, project, audience or [])
+    require(expires_at is None or isinstance(expires_at, str), "无效有效期")
     until = timestamp(expires_at)
     if until:
         require(until > now(), "有效期必须晚于当前时间")
@@ -285,6 +298,10 @@ def remember(
     _source(c, project, new_id, source, actor_id, reason or ("Agent 提交" if actor_id else "用户录入"))
     if dependencies and actor_id:
         link(c, project, dependencies, row["id"])
+    if base and audience == base["audience"]:
+        inherit_rules(c, [base["id"]], new_id)
+    if source and not actor_id and audience == json.loads(source["audience"]):
+        inherit_rules(c, [source["id"]], new_id)
     event(
         c,
         project,

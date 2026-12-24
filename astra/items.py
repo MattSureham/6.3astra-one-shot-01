@@ -127,6 +127,20 @@ def add_item(
     return decode_item({**row, "seq": seq})
 
 
+def inherit_rules(c: Conn, parents: list[str], child: str) -> None:
+    if not parents:
+        return
+    values = encode(list(set(parents)))
+    c.execute(
+        """
+      INSERT OR IGNORE INTO inherited_rules(item_id,labels)
+      SELECT ?,audience FROM items WHERE id IN (SELECT value FROM json_each(?)) AND audience<>'[]'
+      UNION ALL SELECT ?,labels FROM inherited_rules WHERE item_id IN (SELECT value FROM json_each(?))
+    """,
+        (child, values, child, values),
+    )
+
+
 def link(c: Conn, project: str, parents: list[str], child: str) -> None:
     c.executemany(
         """
@@ -135,6 +149,7 @@ def link(c: Conn, project: str, parents: list[str], child: str) -> None:
     """,
         [(child, project, parent, child) for parent in set(parents)],
     )
+    inherit_rules(c, parents, child)
 
 
 def exclude(c: Conn, project: str, ids: list[str], reason: str, *, cascade: bool = True) -> None:

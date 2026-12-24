@@ -27,6 +27,8 @@ class Engine:
         self.timeout = timeout
         self.workers: dict[str, asyncio.Task] = {}
         self.gates: dict[str, asyncio.Future] = {}
+        self.commits: dict[str, asyncio.Task] = {}
+        self.stopping: set[str] = set()
         self.closing = False
 
     def launch(self, row: Row) -> asyncio.Task:
@@ -38,6 +40,17 @@ class Engine:
         return worker
 
     async def stop(self, pid: str, rid: str) -> None:
+        with self.db.tx() as c:
+            get(c, "runs", pid, rid)
+        self.stopping.add(rid)
+        try:
+            if rid in self.commits:
+                await asyncio.shield(self.commits[rid])
+            await self._stop_worker(pid, rid)
+        finally:
+            self.stopping.discard(rid)
+
+    async def _stop_worker(self, pid: str, rid: str) -> None:
         with self.db.tx(write=True) as c:
             run = get(c, "runs", pid, rid)
             if run["state"] not in BUSY:
@@ -54,6 +67,7 @@ class Engine:
 
     async def shutdown(self):
         self.closing = True
+        await asyncio.gather(*list(self.commits.values()), return_exceptions=True)
         jobs = list(self.workers.values())
         for job in jobs:
             job.cancel()
@@ -81,6 +95,8 @@ class Engine:
                     raise RuntimeError("已达到本轮工具上限。请检查执行记录后继续。")
                 feedback.append(await broker.invoke(action))
         except asyncio.CancelledError:
+            if rid in self.commits:
+                await asyncio.shield(self.commits[rid])
             with self.db.tx(write=True) as c:
                 runs.finish(
                     c, pid, rid, "interrupted", error="已中断。保留上次请求与执行记录，可重新尝试。"
@@ -226,40 +242,74 @@ class Engine:
                 "此审批已处理或执行已停止",
                 409,
             )
+            rid = run["id"]
+            require(
+                not self.closing and rid not in self.stopping and rid not in self.commits,
+                "执行已停止或正在提交",
+                409,
+            )
+            c.execute("UPDATE approvals SET state='applying' WHERE id=?", (key,))
+        # Once the owner authorizes a change it has a point of no cancellation.
+        # Disconnecting the browser cannot abandon the in-flight file operation.
+        job = asyncio.create_task(self._commit(pid, key, rid, approve, gate))
+        self.commits[rid] = job
+        return await asyncio.shield(job)
+
+    async def _commit(self, pid: str, key: str, rid: str, approve: bool, gate: asyncio.Future) -> Row:
+        try:
+            response = await asyncio.to_thread(self._apply, pid, key, approve)
+        except Exception:
+            log.exception("Uncertain file outcome on run %s", rid)
+            response = {
+                "id": key,
+                "state": "uncertain",
+                "ok": False,
+                "error": "审批发生异常，请核对实际文件。",
+            }
+            with self.db.tx(write=True) as c:
+                c.execute(
+                    "UPDATE approvals SET state='uncertain',resolved_at=? WHERE id=?", (now(), key)
+                )
+                runs.finish(c, pid, rid, "failed", error=response["error"])
+        finally:
+            self.commits.pop(rid, None)
+        if not gate.done() and not self.closing and rid not in self.stopping:
+            if response["state"] == "uncertain":
+                gate.set_exception(RuntimeError(response["error"]))
+            else:
+                gate.set_result(response)
+        return response
+
+    def _apply(self, pid: str, key: str, approve: bool) -> Row:
+        # Serialize knowledge changes with the final permission check and local
+        # file installation. The durable 'applying' marker survives abrupt death.
+        with self.db.tx(write=True) as c:
+            item = get(c, "approvals", pid, key)
+            run = get(c, "runs", pid, item["run_id"])
+            require(item["state"] == "applying" and run["state"] == "waiting", "审批状态已变化", 409)
             draft = json.loads(item["payload"])
             root = project(c, pid, writable=True)["root"]
-            ctx = json.loads(run["context"])
-            refs = [r["id"] for r in ctx["items"]]
-            for extra in ctx["tool_context"]:
-                refs.extend(r["id"] for r in extra["items"])
-            changed = stale_refs(c, pid, refs)
-            c.execute("UPDATE approvals SET state='applying' WHERE id=?", (key,))
-        state, result = "rejected", {"ok": False, "error": "用户拒绝写入。不要重新提交同一修改。"}
-        if approve:
-            if changed:
+            changed = stale_refs(c, pid, runs.dependencies(json.loads(run["context"])))
+            state, result = "rejected", {"ok": False, "error": "用户拒绝写入。不要重新提交同一修改。"}
+            if approve and changed:
                 state, result = "conflict", {"ok": False, "error": "引用的知识已失效，本次未写入。"}
-            else:
+            elif approve:
                 try:
-                    file = await asyncio.to_thread(
-                        workspace.apply_write, root, draft["path"], draft["text"], draft["base_sha256"]
+                    file = workspace.apply_write(
+                        root, draft["path"], draft["text"], draft["base_sha256"]
                     )
                     state, result = "approved", {"ok": True, "file": file}
                 except (OSError, ValueError) as exc:
                     state = "conflict" if isinstance(exc, workspace.WorkspaceConflict) else "failed"
                     result = {"ok": False, "error": str(exc)}
-        with self.db.tx(write=True) as c:
             c.execute(
                 "UPDATE approvals SET state=?,result=?,resolved_at=? WHERE id=?",
                 (state, encode(result), now(), key),
             )
-            changed_state = c.execute(
-                "UPDATE runs SET state='running' WHERE id=? AND state='waiting'", (run["id"],)
-            ).rowcount
-            if changed_state and run["task_id"]:
+            c.execute("UPDATE runs SET state='running' WHERE id=?", (run["id"],))
+            if run["task_id"]:
                 c.execute(
                     "UPDATE tasks SET state='running',updated_at=? WHERE id=?", (now(), run["task_id"])
                 )
             event(c, pid, "approval." + state, {"id": key, **result}, run["session_id"], run["id"])
-        if not gate.done():
-            gate.set_result(result)
         return {"id": key, "state": state, **result}

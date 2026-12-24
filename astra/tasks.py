@@ -204,7 +204,7 @@ def finish_task(c: Conn, run: Row, state: str, result_id: str | None) -> None:
     if record["requester_session_id"]:
         result = get(c, "items", pid, result_id) if result_id else None
         secret = result and json.loads(result["audience"])
-        if secret and record["requester_id"] != run["agent_id"]:
+        if (result and result["excluded"]) or (secret and record["requester_id"] != run["agent_id"]):
             body = "结果受可见范围保护，仅项目所有者可以批准共享。"
         else:
             body = result["text"] if result else state

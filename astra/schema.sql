@@ -66,6 +66,14 @@ CREATE TABLE IF NOT EXISTS dependencies (
 );
 CREATE INDEX IF NOT EXISTS deps_child ON dependencies(child_id);
 
+-- Intersection of source permissions. Each row contains an OR list of grants.
+-- The item itself AND every inherited rule must permit the current principal.
+CREATE TABLE IF NOT EXISTS inherited_rules (
+ item_id TEXT NOT NULL REFERENCES items(id),
+ labels TEXT NOT NULL,
+ PRIMARY KEY(item_id,labels)
+) WITHOUT ROWID;
+
 CREATE TABLE IF NOT EXISTS tasks (
  id TEXT PRIMARY KEY, project_id TEXT NOT NULL, parent_id TEXT, requester_id TEXT,
  requester_session_id TEXT, state TEXT NOT NULL, result_id TEXT, updated_at TEXT NOT NULL,

@@ -10,9 +10,10 @@ import uvicorn
 
 from .app import create_app
 from .local import local_provider
+from .server import LocalServer
 
 
-class WorkbenchServer(uvicorn.Server):
+class WorkbenchServer(LocalServer):
     """Never advertise an address (or open another process's page) before binding."""
 
     def __init__(self, config: uvicorn.Config, auto_open: bool):

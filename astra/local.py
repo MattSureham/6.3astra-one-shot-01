@@ -87,6 +87,7 @@ def local_provider(url: str | None = None, *, auto: bool = True) -> Iterator[str
             "-S",
             str(Path(__file__).parent / "runtimes/_supervise.py"),
             str(os.getpid()),
+            "--wait-on-term",
             binary,
             "serve",
         ]

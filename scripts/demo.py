@@ -16,6 +16,7 @@ import uvicorn
 
 from astra.app import create_app
 from astra.local import local_provider
+from astra.server import LocalServer
 from scripts.live import ROOT, Client, Row, Unavailable, clean_copy, tool_results
 from scripts.story_demo import story
 
@@ -176,7 +177,7 @@ async def serve(args):
     base = f"http://127.0.0.1:{args.port}"
     with local_provider(args.ollama_url, auto=True) as provider:
         app = create_app(ROOT / ".runtime/demo", provider, timeout=240)
-        server = uvicorn.Server(
+        server = LocalServer(
             uvicorn.Config(
                 app,
                 host="127.0.0.1",

@@ -79,6 +79,11 @@ def serve(root: Path, env: dict[str, str], info: Row):
                     a: hashlib.sha256(http.get(a).raise_for_status().content).hexdigest() for a in assets
                 }
             yield client
+        except Exception as e:
+            info["run_failure"] = type(e).__name__ + (
+                " " + str(e) if isinstance(e, RuntimeError) else ""
+            )
+            raise
         finally:
             client.close()
             if process.poll() is None:
@@ -160,7 +165,9 @@ def trial(folder: Path, report: Row, model: str, uncached: bool):
         claim = p.remember("Activation", tag, pinned=True, kind="fact")
         report.update(tag=tag, project=p.id, session=s["id"], source=claim["id"])
         r = p.run(
-            s, "Return only the exact Activation value from the approved project record. No tools."
+            s,
+            "Transcribe the twelve lowercase hexadecimal characters in the confirmed Activation "
+            "record. Output the value alone, without quotes, Markdown or JSON. No other words or tools.",
         )
         report["run"] = r
         check(

@@ -27,7 +27,14 @@ def main() -> int:
     if os.getppid() != parent:
         return 125
 
-    child = subprocess.Popen(sys.argv[2:])
+    command = sys.argv[2:]
+    if command[0] == "--wait-on-term":
+        # The companion owns a listening socket. On group SIGTERM keep this
+        # supervisor alive until its child actually closes the socket and exits.
+        # A caught (rather than ignored) signal resets to default on exec.
+        signal.signal(signal.SIGTERM, lambda *_: None)
+        command = command[1:]
+    child = subprocess.Popen(command)
     while os.getppid() == parent:
         try:
             code = child.wait(timeout=0.2)

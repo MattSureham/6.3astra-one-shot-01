@@ -173,7 +173,7 @@ def checks(data: Row) -> dict[str, bool]:
                 for t in r.values()
             ),
         )
-    if case in "ABCDFGIM":
+    if case in "ABCDFGIMN":
         gate(
             "no workspace read path",
             all(
@@ -746,6 +746,51 @@ def checks(data: Row) -> dict[str, bool]:
         gate(
             "only the requested value reached the final answer",
             consumer(reader, token) and answer(reader) == token,
+        )
+    if case == "N":
+        a, b = r["blocker"], r["consumer"]
+        pending, correction = x["waiting"], x["correction"]
+        old, token = x["old"], x["token"]
+        gate(
+            "one occupied slot and two independent sessions",
+            server[0]["health"]["parallel"] == 1
+            and a["runtime"] == "ollama"
+            and b["runtime"] == "codex"
+            and a["session_id"] != b["session_id"] == x["fresh"]["session"]["id"]
+            and a["agent_id"] != b["agent_id"]
+            and not x["fresh"]["messages"]
+            and a["started_at"] < b["created_at"] < correction["created_at"] < a["ended_at"]
+            and a["ended_at"] <= b["started_at"],
+        )
+        gate(
+            "waiting without a speculative context or invocation",
+            pending["id"] == b["id"]
+            and pending["state"] == "queued"
+            and not pending["started_at"]
+            and not pending["context"]
+            and not pending["calls"]
+            and old in x["before"]["rendered"]
+            and token not in x["before"]["rendered"],
+        )
+        gate(
+            "correction linked before the first selected packet",
+            correction["id"] == x["versions"][0]["id"]
+            and correction["previous_id"] == x["original"]["id"] == x["versions"][1]["id"]
+            and x["versions"][1]["state"] == "superseded"
+            and correction["id"] in b["context"]["dependencies"]
+            and old not in delivered(b) + answer(b)
+            and token not in delivered(a) + answer(a),
+        )
+        gate(
+            "answer mode returned only the updated value without a tool call",
+            all(
+                t["config"]["tool_scope"] == "answer"
+                and len(t["calls"]) == 1
+                and not any(e["kind"].startswith("tool.") for e in t["events"])
+                for t in (a, b)
+            )
+            and consumer(b, token, cross=False)
+            and answer(b) == token,
         )
     return result
 

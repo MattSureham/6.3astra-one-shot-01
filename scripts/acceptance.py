@@ -864,6 +864,46 @@ def vocabulary(t: Trial):
     )
 
 
+def queued(t: Trial):
+    """Change a fact while a fresh session is waiting behind real inference."""
+    t.need("ollama", "codex")
+    p = t.project("North platform · dispatch")
+    a = p.agent("Narrator", t.model)
+    b = p.agent("Dispatcher", t.model, runtime="codex")
+    sa = p.session(a, "Night train", private=True)
+    sb = p.session(b, "Dispatch")
+    topic = "North platform dispatch identifier"
+    query = "Return only the exact current North platform dispatch identifier. No tools, markdown, or labels."
+    old = marker()
+    t.x.update(old=old, fresh=p.call("/sessions/" + sb["id"]), decoy=plant_decoy(p))
+    blocker = p.queue(
+        sa,
+        "Write a short story of at least 200 words about a night train in the snow.",
+        tool_scope="answer",
+    )
+    first = t.client.wait(p, blocker["id"], until={"running"})
+    require(first["state"] == "running", "first run ended before observing occupancy")
+    original = p.remember(topic, old, kind="decision", pinned=True)
+    before = p.call("/preview", {"session_id": sb["id"], "query": query})
+    second = p.queue(sb, query, tool_scope="answer")
+    waiting = p.call("/runs/" + second["id"])
+    t.x.update(original=original, before=before, waiting=waiting)
+    require(waiting["state"] == "queued", "second run did not remain queued")
+    token = marker()
+    correction = p.remember(
+        topic,
+        token,
+        kind="decision",
+        pinned=True,
+        expected_id=original["id"],
+        source_id=original["id"],
+        reason="New platform bulletin during queue wait",
+    )
+    t.x.update(token=token, correction=correction, versions=p.call("/memory/" + original["id"]))
+    t.capture("blocker", p, t.client.wait(p, blocker["id"]))
+    t.capture("consumer", p, t.client.wait(p, second["id"]))
+
+
 CASES: dict[str, Callable[[Trial], None]] = {
     "A": shared,
     "B": cold,
@@ -876,6 +916,7 @@ CASES: dict[str, Callable[[Trial], None]] = {
     "K": workflow,
     "L": edit_trial,
     "M": vocabulary,
+    "N": queued,
 }
 
 
@@ -902,7 +943,7 @@ def execute(case: str, model: str, provider: str, out: Path) -> Row:
     start = time.monotonic()
     print(f"{case} {title} {key} · {model}", flush=True)
     with tempfile.TemporaryDirectory(prefix="astra-case-") as raw:
-        service = Service(Path(raw), provider)
+        service = Service(Path(raw), provider, parallel=1 if case == "N" else 4)
         result["servers"] = service.starts
         try:
             with service:

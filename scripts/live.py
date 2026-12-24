@@ -143,11 +143,12 @@ class Project:
 class Service:
     """Run the installed backend in a child process with a fresh home and restartable DB."""
 
-    def __init__(self, base: Path, model_url: str | None, *, frozen=True):
+    def __init__(self, base: Path, model_url: str | None, *, frozen=True, parallel: int = 4):
         self.base = base.resolve()
         self.base.mkdir(parents=True, exist_ok=True)
         self.home = self.base / "store"
         self.model_url = endpoint(model_url) if model_url else None
+        self.parallel = parallel
         self.source = ROOT
         if frozen:
             self.source = self.base / "code"
@@ -182,6 +183,8 @@ class Service:
             str(port),
             "--timeout",
             "240",
+            "--parallel",
+            str(self.parallel),
         ]
         if self.model_url:
             args.extend(["--ollama-url", self.model_url])

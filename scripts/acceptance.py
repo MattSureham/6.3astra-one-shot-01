@@ -824,6 +824,46 @@ def workflow(t: Trial):
     t.x["closed"] = next(w for w in p.call("/tasks") if w["id"] == key)
 
 
+def vocabulary(t: Trial):
+    """Independent extra gate, using random names with no shared query words."""
+    t.need("ollama", "dsh")
+    p = t.project("Registry")
+    token, key, alias = marker(), "Dept" + marker(), "Site" + marker()
+    t.x.update(token=token, key=key, alias=alias, decoy=plant_decoy(p))
+    author = p.session(p.agent("Moss", t.model, role="records"), "交班登记")
+    origin = t.turn(
+        "author", p, author, "仅按原样抄录下一行内容，不用工具，不要其他词。\n" + key + "=" + token
+    )
+    p.call("/sessions/" + author["id"] + "/archive", {"archived": True})
+    t.x["archived"] = p.call("/sessions/" + author["id"])["session"]
+    require(token in answer(origin), "the registry writer did not return the actual value")
+    user = p.agent("Willow", t.model, runtime="dsh", role="operations")
+    reader = p.session(user, "From a new index")
+    outsider = p.session(p.agent("Fern", t.model, role="visitor"), "Other member")
+    query = f"Find the exact value registered for {alias}. Respond with ONLY the twelve hexadecimal digits. If absent reply UNKNOWN. No tools."
+
+    def preview(s):
+        return p.call("/preview", {"session_id": s["id"], "query": query})
+
+    t.x.update(no_mapping=preview(reader), fresh=p.call("/sessions/" + reader["id"]))
+    glossary = p.remember(
+        key,
+        "This registry entry is also known by its site name.",
+        kind="fact",
+        category="term",
+        aliases=[alias],
+        audience=["role:operations"],
+        reason="Approved registry mapping",
+    )
+    t.x.update(mapping=glossary, other_role=preview(outsider), mapped=preview(reader))
+    t.turn("reader", p, reader, query)
+    t.x["revoked"] = p.call("/memory/" + glossary["id"] + "/revoke", {"reason": "Old mapping retired"})
+    new = p.session(user, "Fresh reader after revocation")
+    t.x.update(
+        after=preview(new), same_after=preview(reader), source=p.call("/sources/" + origin["output_id"])
+    )
+
+
 CASES: dict[str, Callable[[Trial], None]] = {
     "A": shared,
     "B": cold,
@@ -835,6 +875,7 @@ CASES: dict[str, Callable[[Trial], None]] = {
     "I": story,
     "K": workflow,
     "L": edit_trial,
+    "M": vocabulary,
 }
 
 

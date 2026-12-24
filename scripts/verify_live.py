@@ -173,7 +173,7 @@ def checks(data: Row) -> dict[str, bool]:
                 for t in r.values()
             ),
         )
-    if case in "ABCDFGI":
+    if case in "ABCDFGIM":
         gate(
             "no workspace read path",
             all(
@@ -698,6 +698,55 @@ def checks(data: Row) -> dict[str, bool]:
         from scripts.workspace_trial import edit_checks
 
         result.update(edit_checks(data))
+    if case == "M":
+        author, reader = r["author"], r["reader"]
+        token, key, alias = x["token"], x["key"], x["alias"]
+        mapping = x["mapping"]
+        gate(
+            "archived registry and empty independent harness reader",
+            author["runtime"] == "ollama"
+            and reader["runtime"] == "dsh"
+            and x["archived"]["archived"]
+            and author["session_id"] == x["archived"]["id"] != reader["session_id"]
+            and reader["agent_id"] != author["agent_id"]
+            and not x["fresh"]["messages"]
+            and x["fresh"]["session"]["id"] == reader["session_id"],
+        )
+        gate(
+            "mapping contains neither answer nor source conversation",
+            token not in json.dumps(mapping)
+            and mapping["kind"] == "fact"
+            and mapping["category"] == "term"
+            and mapping["metadata"]["aliases"] == [alias]
+            and mapping["audience"] == ["role:operations"]
+            and key not in reader["input"]["text"]
+            and alias in reader["input"]["text"]
+            and key + "=" + token in answer(author)
+            and alias not in delivered(author),
+        )
+        gate(
+            "unmapped, unauthorized and retired controls",
+            all(
+                token not in x[k]["rendered"] and key not in x[k]["rendered"]
+                for k in ("no_mapping", "other_role", "after", "same_after")
+            )
+            and x["revoked"]["state"] == "revoked",
+        )
+        gate(
+            "alias expansion explains the actual source and its authority",
+            token in x["mapped"]["rendered"]
+            and reader["restricted"]
+            and mapping["id"] in reader["context"]["dependencies"]
+            and any(
+                i["id"] == author["output_id"] == x["source"]["item"]["id"]
+                and "术语扩展命中" in str(i["reasons"])
+                for i in reader["context"]["items"]
+            ),
+        )
+        gate(
+            "only the requested value reached the final answer",
+            consumer(reader, token) and answer(reader) == token,
+        )
     return result
 
 

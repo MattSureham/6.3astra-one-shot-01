@@ -91,7 +91,9 @@ class Engine:
                     broker.ensure_fresh()
                     prompt = build_prompt(agent, ctx, text, feedback)
                     output = await self.invoke(run, step, prompt)
-                action = tool_request(output)
+                # Plain answers may include literal JSON examples. In this mode
+                # even a complete protocol-shaped response is just content.
+                action = None if agent.get("tool_scope") == "answer" else tool_request(output)
                 if not action:
                     with self.db.tx(write=True) as c:
                         runs.finish(c, pid, rid, "completed", text=output, parents=broker.parents)

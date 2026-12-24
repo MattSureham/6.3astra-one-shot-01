@@ -16,6 +16,7 @@ from .items import (
     require_file_access,
     source_requirements,
 )
+from .permissions import allowed
 from .projects import message, project
 from .protocol import MAX_TOOL_CHARS, read_window
 from .retrieval import Scope, agent_hits, budget_rows, can_access, estimate, stale_refs
@@ -90,6 +91,7 @@ class Broker:
         return result
 
     async def _execute(self, tool: str, data: Row):
+        require(allowed(self.agent.get("tool_scope", "all"), tool), "本次执行不允许此工具", 403)
         if self.ctx.get("conflicts"):
             require(
                 tool in {"search", "list", "tasks", "grep", "read"},

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from .db import Conn, Row, encode, event, get, insert, now, one, require, uid
 from .items import FILE_GRANT, add_item, decode_item, needs_identity, require_file_access
+from .permissions import SCOPES, ToolScope, allowed
 from .projects import BUSY, create_session, latest_session, message, project
 from .retrieval import Scope, can_access
 from .workspace import check_file_path
@@ -91,6 +92,7 @@ def create_task(
     private: bool = False,
     file_scope: bool = False,
     deliverable: str = "",
+    tool_scope: ToolScope = "all",
     parents: list[str] | None = None,
 ) -> Row:
     project(c, pid, writable=True)
@@ -98,7 +100,11 @@ def create_task(
     require(isinstance(text, str) and len(text) <= 20000, "任务详情过长")
     who = get(c, "agents", pid, agent_id)
     require(not who["archived"], "不能向已归档的 Agent 分配任务")
+    require(tool_scope in SCOPES, "工具范围无效")
+    metadata = {} if tool_scope == "all" else {"tool_scope": tool_scope}
     if deliverable:
+        require(allowed(tool_scope, "write"), "指定交付文件需要允许提出文件修改")
+        metadata["deliverable"] = deliverable
         check_file_path(deliverable)
         require(who["access"] == "review", "指定交付文件需要允许该 Agent 提议编辑", 403)
         file_scope = True
@@ -147,7 +153,7 @@ def create_task(
         audience=["agent:" + agent_id] if private else ([FILE_GRANT] if file_scope else []),
         item_id=key,
         parents=parents,
-        metadata={"deliverable": deliverable} if deliverable else {},
+        metadata=metadata,
     )
     if file_scope:
         require_file_access(c, key)

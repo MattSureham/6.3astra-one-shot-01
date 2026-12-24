@@ -7,6 +7,7 @@ import json
 from .db import Conn, Row, encode, event, get, insert, now, require, uid
 from .items import FILE_GRANT, derived_from_request, link, needs_identity, require_file_access
 from .memory import expire
+from .permissions import SCOPES, ToolScope, fixed_scope
 from .projects import BUSY, message, project
 from .retrieval import Scope, build_context, can_access, stale_refs
 from .tasks import finish_task, task
@@ -20,6 +21,7 @@ def queue(
     *,
     task_id: str | None = None,
     retry_of: str | None = None,
+    tool_scope: ToolScope | None = None,
     provider_consent: Row | None = None,
 ) -> Row:
     project(c, pid, writable=True)
@@ -57,6 +59,7 @@ def queue(
             409,
         )
         task_id = old["task_id"]
+        tool_scope = fixed_scope(tool_scope, json.loads(old["config"]).get("tool_scope", "all"))
         private = private or bool(old["restricted"])
         if not text:
             original = get(c, "items", pid, old["input_id"])
@@ -70,6 +73,7 @@ def queue(
             provenance.append(original["id"])
     if task_id:
         work = task(c, pid, task_id)
+        tool_scope = fixed_scope(tool_scope, work["metadata"].get("tool_scope", "all"))
         require(work["session_id"] == sid and work["agent_id"] == agent["id"], "任务与会话不匹配")
         require(work["state"] in {"open", "failed", "interrupted"}, "任务正在执行或已结束", 409)
         require(not work["excluded"], "原任务依赖已失效，请根据最新信息创建后续任务", 409)
@@ -84,6 +88,8 @@ def queue(
                 work["title"] if work["text"] == work["title"] else work["title"] + "\n" + work["text"]
             )
         c.execute("UPDATE tasks SET state='queued',updated_at=? WHERE id=?", (now(), task_id))
+    require(tool_scope is None or tool_scope in SCOPES, "工具范围无效")
+    agent["tool_scope"] = tool_scope or "all"
     require(
         isinstance(text, str) and 0 < len(text.strip()) <= 32000 and "\x00" not in text,
         "请求需为 1–32000 个有效字符",

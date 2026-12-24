@@ -4,6 +4,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from .permissions import ToolScope
 from .projects import Input
 
 
@@ -31,6 +32,7 @@ class ChatInput(BaseModel):
     text: str = Field(default="", max_length=32000)
     task_id: str | None = None
     retry_of: str | None = None
+    tool_scope: ToolScope | None = None
     provider_consent: ProviderConsent | None = None
 
 
@@ -61,6 +63,7 @@ class TaskInput(Input):
     session_id: str | None = None
     private: bool = False
     deliverable: str = Field(default="", max_length=4096)
+    tool_scope: ToolScope = "all"
     start: bool = False
     provider_consent: ProviderConsent | None = None
 

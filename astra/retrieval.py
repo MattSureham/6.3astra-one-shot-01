@@ -177,6 +177,42 @@ def _extra(c: Conn, scope: Scope, clause: str, args: tuple, limit: int) -> list[
     ).fetchall()
 
 
+def diversify(rows: list[Row], terms: list[str], limit: int = 18) -> list[Row]:
+    """Select complementary evidence instead of spending every slot on one subtopic.
+
+    The initial score favors trustworthy material. During packet construction a
+    document can also earn a bonus for each previously uncovered query term.
+    Keep this separate from manual search so pagination stays deterministic.
+    """
+    if len(terms) < 2 or len(rows) < 2:
+        return rows
+    remaining = rows.copy()
+    query = set(terms)
+    matches = {
+        r["id"]: query.intersection(tokens(r["title"] + " " + _excerpt(r["text"], terms, 2200)))
+        for r in rows
+    }
+    covered: set[str] = set()
+    selected = []
+
+    def score(row: Row) -> float:
+        gain = matches[row["id"]] - covered
+        return row["score"] + min(len(gain), 10) * 2 + min(40, -row.get("lexical", 0)) * 0.15
+
+    while remaining and len(selected) < limit:
+        best = max(remaining, key=score)
+        new = matches[best["id"]] - covered
+        reasons = best["reasons"].copy()
+        if covered and new:
+            reasons.append("补足关键词 " + "、".join(t for t in terms if t in new)[:56])
+        selected.append(
+            {**best, "score": round(score(best), 3), "reasons": reasons, "_novel": bool(new)}
+        )
+        covered.update(new)
+        remaining.remove(best)
+    return selected + remaining
+
+
 def _line(r: Row, text: str) -> str:
     # Do not serialize inspector-only annotations or unrelated metadata.
     if r["type"] == "memory":
@@ -342,7 +378,27 @@ def build_context(
             "reasons": ["项目结构 · 可用文件工具查看"],
         }
     ranked = sorted(entries.values(), key=lambda r: (r["score"], r["created_at"]), reverse=True)
-    selected, omitted, rendered = budget_rows(ranked, tokens_limit, terms, sid, cut)
+    ranked = diversify(ranked, terms)
+    # A budget is a ceiling. Do not fill it with weak repeats when a small number
+    # of items already covers the request. Always retain explicit structural ties.
+    best = max((r["score"] for r in ranked if "lexical" in r), default=0)
+    floor = min(14, best / 2)
+    useful, low = [], []
+    for row in ranked:
+        structural = (
+            row.get("pinned")
+            or row.get("session_id") == sid
+            or (task_id and row.get("task_id") == task_id)
+            or (row["type"] == "task" and row.get("agent_id") == actor["id"])
+            or row["type"] == "workspace"
+            or (cut and row.get("previous_id") and row["created_at"] > cut)
+        )
+        if structural or row.get("_novel") or row["score"] >= floor:
+            useful.append(row)
+        else:
+            low.append({"id": row["id"], "title": row["title"], "reason": "关联较弱且未补充新关键词"})
+    selected, omitted, rendered = budget_rows(useful, tokens_limit, terms, sid, cut)
+    omitted = (omitted + low)[:30]
     # The owner can inspect why old versions were excluded. Their bodies never
     # reach the generated prompt or an agent-facing search tool.
     conditions, args = scope.visibility()

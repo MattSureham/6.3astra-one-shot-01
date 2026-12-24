@@ -374,3 +374,44 @@ asyncio.run(invoke())
                 break
             except (AssertionError, pytest.fail.Exception):
                 await asyncio.sleep(0.1)
+
+
+def test_private_wrapper_chunk_boundaries_and_examples():
+    public = "Output example: <think>this is an HTML example</think>."
+    full = "\n<think>discard</think> <thinking>still private</thinking>\n" + public
+    for split in range(len(full) + 1):
+        parser = protocols.Codex()
+        feed(parser, type="thread.started", thread_id="t-1")
+        out = []
+        for chunk in (full[:split], full[split:]):
+            out.extend(
+                feed(parser, type="item.completed", item={"type": "agent_message", "text": chunk})
+            )
+        feed(parser, type="turn.completed")
+        parser.finish()
+        assert "".join(e["text"] for e in out) == public
+
+
+async def test_provider_streamed_private_prefix(req, monkeypatch):
+    mock_provider(
+        monkeypatch,
+        [
+            {"message": {"content": "<th"}},
+            {"message": {"content": "ink>discard</thi"}},
+            {"message": {"content": "nk>\nanswer"}},
+            {"done": True},
+        ],
+    )
+    events = [event async for event in stream(req)]
+    assert [e["text"] for e in events] == ["answer"]
+
+
+def test_unclosed_private_prefix_fails_without_emitting_any_content():
+    parser = protocols.Codex()
+    feed(parser, type="thread.started", thread_id="t-1")
+    text = "<think>" + "x" * 100000
+    assert feed(parser, type="item.completed", item={"type": "agent_message", "text": text}) == []
+    assert len(parser.visible.tail) < 20
+    feed(parser, type="turn.completed")
+    with pytest.raises(RuntimeError, match="可见正文"):
+        parser.finish()

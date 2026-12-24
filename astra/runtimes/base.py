@@ -59,3 +59,51 @@ def usage(native: str, input_tokens: object, output_tokens: object) -> Event | N
             "text": f"输入 {input_tokens:,} · 输出 {output_tokens:,} tokens",
         }
     return None
+
+
+class VisibleText:
+    """Strip leading literal reasoning wrappers even when split across chunks.
+
+    Dedicated reasoning event types are already discarded by each adapter.
+    Preserve tags in the body of normal answers, including code examples.
+    """
+
+    wrappers = {"<think>": "</think>", "<thinking>": "</thinking>", "<analysis>": "</analysis>"}
+
+    def __init__(self):
+        self.tail = ""
+        self.closing = ""
+        self.started = False
+        self.stripped = False
+
+    def push(self, text: str) -> str:
+        if self.started:
+            return text
+        text, self.tail = self.tail + text, ""
+        while True:
+            if self.closing:
+                index = text.find(self.closing)
+                if index < 0:
+                    # Retain only a possible split closing tag.
+                    self.tail = text[1 - len(self.closing) :]
+                    return ""
+                text = text[index + len(self.closing) :]
+                self.closing = ""
+            candidate = text.lstrip()
+            if not candidate:
+                return ""
+            for marker, closing in self.wrappers.items():
+                if candidate.startswith(marker):
+                    self.closing, self.stripped = closing, True
+                    text = candidate[len(marker) :]
+                    break
+                if marker.startswith(candidate):
+                    self.tail = candidate
+                    return ""
+            else:
+                self.started = True
+                return candidate if self.stripped else text
+
+    def finish(self) -> None:
+        if self.closing:
+            raise RuntimeError("模型没有返回完整的可见正文")

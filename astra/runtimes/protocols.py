@@ -8,13 +8,15 @@ import json
 import re
 from collections.abc import Iterator
 
-from .base import Event, usage
+from .base import Event, VisibleText, usage
 
 
 class Protocol:
-    done = False
-    session_id = ""
-    has_text = False
+    def __init__(self):
+        self.done = False
+        self.session_id = ""
+        self.has_text = False
+        self.visible = VisibleText()
 
     def feed(self, line: bytes) -> Iterator[Event]:
         if not line.strip():
@@ -47,11 +49,15 @@ class Protocol:
     def delta(self, native: str, text: str) -> Iterator[Event]:
         if not isinstance(text, str):
             raise ValueError
+        text = self.visible.push(text)
+        if self.done:
+            self.visible.finish()
         if text:
             self.has_text = True
             yield {"type": "delta", "native_event": native, "text": text}
 
     def finish(self) -> None:
+        self.visible.finish()
         if not self.done or not self.session_id:
             raise RuntimeError("运行时未正常结束，回复可能不完整")
 

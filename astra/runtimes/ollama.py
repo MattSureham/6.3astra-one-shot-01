@@ -7,7 +7,7 @@ from collections.abc import AsyncIterator
 
 import httpx
 
-from .base import Event, RuntimeRequest, usage, valid_model
+from .base import Event, RuntimeRequest, VisibleText, usage, valid_model
 
 
 def endpoint(url: str) -> str:
@@ -58,6 +58,7 @@ async def require_local_model(req: RuntimeRequest) -> None:
 
 async def run(req: RuntimeRequest) -> AsyncIterator[Event]:
     url = endpoint(req.ollama_url) + "/api/chat"
+    visible = VisibleText()
     body = {
         "model": req.model,
         "messages": [{"role": "user", "content": req.prompt}],
@@ -79,9 +80,10 @@ async def run(req: RuntimeRequest) -> AsyncIterator[Event]:
                 if chunk.get("error"):
                     raise RuntimeError("Ollama 推理失败，请检查本地服务日志")
                 text = chunk.get("message", {}).get("content")
-                if isinstance(text, str) and text:
-                    yield {"type": "delta", "text": text, "native_event": "chat.chunk"}
+                if isinstance(text, str) and (part := visible.push(text)):
+                    yield {"type": "delta", "text": part, "native_event": "chat.chunk"}
                 if chunk.get("done") is True:
+                    visible.finish()
                     if event := usage(
                         "chat.done", chunk.get("prompt_eval_count"), chunk.get("eval_count")
                     ):

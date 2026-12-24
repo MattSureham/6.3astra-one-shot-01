@@ -29,8 +29,19 @@ import {
   Wrench,
   X,
 } from 'lucide-react'
-import type { Evidence, FileEntry, Run, Timeline, Trace } from './types'
-import { providerConsent, api, busy, formatDate, interrupted, label, params, useRemote } from './api'
+import type { Evidence, FileEntry, Run, Timeline, ToolScope, Trace } from './types'
+import {
+  providerConsent,
+  api,
+  busy,
+  formatDate,
+  interrupted,
+  label,
+  params,
+  toolScopes,
+  useRemote,
+} from './api'
+import { ToolScopeSelect } from './ToolScopeSelect'
 import { useHub } from './context'
 import { Avatar, CopyButton, Empty, IconButton, Loading, RuntimeIcon, Status } from './ui'
 
@@ -245,11 +256,15 @@ function Live({ run, trace }: { run: Run; trace?: Trace }) {
 function Composer({
   draft,
   write,
+  scope,
+  setScope,
   submit,
   working,
   stop,
 }: {
   draft: string
+  scope: ToolScope
+  setScope: (scope: ToolScope) => void
   write: (v: string) => void
   submit: (e?: FormEvent) => void
   working: boolean
@@ -334,8 +349,14 @@ function Composer({
       />
       <div className="composer-controls">
         <IconButton
-          title={agent.access === 'none' ? '此 Agent 未获文件权限' : '引用文件路径'}
-          disabled={agent.access === 'none'}
+          title={
+            scope === 'answer'
+              ? '仅回答时不读取文件'
+              : agent.access === 'none'
+                ? '此 Agent 未获文件权限'
+                : '引用文件路径'
+          }
+          disabled={agent.access === 'none' || scope === 'answer'}
           onClick={() => show(!files)}
         >
           <Paperclip size={17} />
@@ -349,9 +370,21 @@ function Composer({
           <span className="truncate">{agent.model}</span>
           <ChevronDown size={13} />
         </button>
+        <ToolScopeSelect
+          compact
+          value={scope}
+          onChange={(value) => {
+            show(false)
+            setScope(value)
+          }}
+        />
         <button type="button" className="chip-button mode" onClick={() => open({ type: 'agent', agent })}>
           <ShieldCheck size={15} />
-          {{ none: '无文件权限', read: '只读', review: '编辑需审批' }[agent.access]}
+          {scope === 'answer' || agent.access === 'none'
+            ? '无文件工具'
+            : agent.access === 'read' || scope === 'read'
+              ? '文件只读'
+              : '编辑需审批'}
         </button>
         <span className="grow" />
         <IconButton title="查看共享上下文" onClick={() => showPanel('context')}>
@@ -395,6 +428,10 @@ export function Chat() {
     goSession,
   } = useHub()
   const [draft, write] = useState(() => (session ? sessionStorage.getItem('draft.' + session.id) || '' : ''))
+  const [scope, setScope] = useState<ToolScope>(() => {
+    const value = session && sessionStorage.getItem('tool-scope.' + session.id)
+    return value && Object.hasOwn(toolScopes, value) ? (value as ToolScope) : 'all'
+  })
   const [sending, setSending] = useState(false)
   const path = session ? url + '/sessions/' + session.id : ''
   const { value: timeline, error } = useRemote<Timeline>(path || null, tick)
@@ -429,6 +466,9 @@ export function Chat() {
   useEffect(() => {
     if (session) sessionStorage.setItem('draft.' + session.id, draft)
   }, [session, draft])
+  useEffect(() => {
+    if (session) sessionStorage.setItem('tool-scope.' + session.id, scope)
+  }, [session, scope])
   useEffect(() => {
     const thread = scroll.current
     if (!thread) return
@@ -485,7 +525,13 @@ export function Chat() {
     setSending(true)
     near.current = true
     try {
-      await api(path + '/runs', { text, retry_of, task_id, provider_consent: providerConsent(agent) })
+      await api(path + '/runs', {
+        text,
+        retry_of,
+        task_id,
+        tool_scope: retry_of || task_id ? undefined : scope,
+        provider_consent: providerConsent(agent),
+      })
       if (!retry_of && !task_id) write('')
       await refresh()
     } catch (err) {
@@ -670,6 +716,7 @@ export function Chat() {
                 <button className="truncate" onClick={() => open({ type: 'taskInfo', id: work.id })}>
                   {work.title}
                 </button>
+                <span className="meta">{toolScopes[work.tool_scope || 'all'].name}</span>
                 <span className="grow" />
                 <button className="link" onClick={() => void run('', undefined, work.id)}>
                   <Play size={13} />
@@ -680,6 +727,8 @@ export function Chat() {
             <Composer
               draft={draft}
               write={write}
+              scope={scope}
+              setScope={setScope}
               submit={submit}
               working={working}
               stop={() => {
@@ -692,7 +741,9 @@ export function Chat() {
                 ? '使用已配置的 CLI 提供方，发送可能产生费用'
                 : session.private
                   ? '私密会话 · 生成内容仅本人和当前 Agent 可见'
-                  : '独立会话 · 按任务检索可见的项目记忆'}
+                  : scope === 'all'
+                    ? '独立会话 · 按任务检索可见的项目记忆'
+                    : toolScopes[scope].description}
               <span className="grow" />
               <span>Shift + Enter 换行</span>
             </div>

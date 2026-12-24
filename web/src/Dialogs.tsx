@@ -18,7 +18,8 @@ import {
   TriangleAlert,
   Users,
 } from 'lucide-react'
-import { providerConsent, api, busy, formatDate, label, useRemote } from './api'
+import { providerConsent, api, busy, formatDate, label, toolScopes, useRemote } from './api'
+import { ToolScopeSelect } from './ToolScopeSelect'
 import { useHub } from './context'
 import { defaultConfig, ProjectStart } from './ProjectStart'
 import {
@@ -34,7 +35,7 @@ import {
   Status,
   Toggle,
 } from './ui'
-import type { Agent, AgentConfig, Session, Task, ImportResult } from './types'
+import type { Agent, AgentConfig, Session, Task, ToolScope, ImportResult } from './types'
 import { ApprovalView, MemoryEditor, SourceView, TraceView, Versions, Visibility } from './Evidence'
 
 export function Frame({
@@ -620,7 +621,10 @@ function NewTask({ parent, target }: { parent?: Task; target?: Agent }) {
     [private_, lock] = useState(false)
   const [parentId, assign] = useState(parent?.id || '')
   const [deliverable, setFile] = useState('')
-  const canWrite = state.agents.find((a) => a.id === member)?.access === 'review'
+  const [scope, setScope] = useState<ToolScope>('all')
+  const canWrite =
+    state.agents.find((a) => a.id === member)?.access === 'review' &&
+    (scope === 'all' || scope === 'workspace')
   if (!state.agents.some((a) => !a.archived)) return <AgentEditor />
   return (
     <Frame
@@ -638,6 +642,7 @@ function NewTask({ parent, target }: { parent?: Task; target?: Agent }) {
             agent_id: member,
             parent_id: parentId || null,
             deliverable: canWrite ? deliverable.trim() : '',
+            tool_scope: scope,
             start,
             provider_consent: start ? providerConsent(state.agents.find((a) => a.id === member)) : undefined,
             private: private_,
@@ -687,6 +692,7 @@ function NewTask({ parent, target }: { parent?: Task; target?: Agent }) {
             </select>
           </label>
         </div>
+        <ToolScopeSelect value={scope} onChange={setScope} requireFile={canWrite && !!deliverable.trim()} />
         {canWrite && (
           <label>
             交付文件 <span className="optional">选填</span>
@@ -743,6 +749,7 @@ function TaskDetails({ work }: { work: Task }) {
           <small>{formatDate(work.updated_at, true)}</small>
         </div>
         <h2>{work.title}</h2>
+        <p className="hint">工具范围 · {toolScopes[work.metadata.tool_scope || 'all'].name}</p>
         {work.metadata.deliverable && <p className="hint path">交付文件 · {work.metadata.deliverable}</p>}
         {work.text !== work.title && <p className="plain">{work.text}</p>}
         {work.excluded && <div className="warn">此任务依赖的证据已失效。请检查最新信息并创建后续任务。</div>}

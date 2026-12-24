@@ -50,6 +50,7 @@ export type Session = {
   message_count: number
   updated_at: string
 }
+export type ToolScope = 'all' | 'workspace' | 'read' | 'answer'
 export type Evidence = {
   id: string
   seq: number
@@ -68,7 +69,14 @@ export type Evidence = {
   audience: string[]
   excluded: string
   imported?: number
-  metadata: { aliases?: string[]; deliverable?: string; tool?: string; import_id?: string; line?: number }
+  metadata: {
+    aliases?: string[]
+    deliverable?: string
+    tool_scope?: ToolScope
+    tool?: string
+    import_id?: string
+    line?: number
+  }
   aliases?: string[]
   kind?: string
   category?: string
@@ -194,6 +202,7 @@ export type Run = {
   uncertain?: number
 }
 export type Trace = Run & {
+  config?: { tool_scope?: ToolScope }
   context: Partial<Packet>
   calls: Call[]
   events: Journal[]
@@ -215,7 +224,9 @@ export type Snapshot = {
   agents: Agent[]
   sessions: Session[]
   cursor: number
-  tasks: Pick<Task, 'id' | 'title' | 'agent_id' | 'session_id' | 'agent_name' | 'parent_id' | 'state'>[]
+  tasks: (Pick<Task, 'id' | 'title' | 'agent_id' | 'session_id' | 'agent_name' | 'parent_id' | 'state'> & {
+    tool_scope: ToolScope
+  })[]
   memory: Memory[]
   approvals: Approval[]
   counts: Record<string, number>

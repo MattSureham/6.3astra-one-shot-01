@@ -1,5 +1,15 @@
-import type { Agent } from './types'
+import type { Agent, ToolScope } from './types'
 import { useCallback, useEffect, useState } from 'react'
+
+export const toolScopes: Record<ToolScope, { name: string; description: string }> = {
+  all: { name: '完整协作', description: '可按角色权限检索、提议记忆、发消息、管理任务和使用文件工具。' },
+  workspace: {
+    name: '文件任务',
+    description: '可检索和使用授权的文件工具。禁止提议记忆、发消息和管理任务。',
+  },
+  read: { name: '只读检索', description: '可检索项目和读取获准的文件，不能通过工具修改文件或项目记录。' },
+  answer: { name: '仅回答', description: '仅使用本轮授权上下文回答，不调用工具。对话仍会保存。' },
+}
 
 export async function api<T>(path: string, data?: unknown, method?: string): Promise<T> {
   const response = await fetch('/api' + path, {

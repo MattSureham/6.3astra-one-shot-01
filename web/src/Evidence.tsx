@@ -15,7 +15,7 @@ import {
   Wrench,
   X,
 } from 'lucide-react'
-import { api, categories, formatDate, kinds, label, useRemote } from './api'
+import { api, categories, formatDate, kinds, label, toolScopes, useRemote } from './api'
 import { useHub } from './context'
 import { Frame } from './Dialogs'
 import { Access, CopyButton, Form, Json, Loading, Options, Status, Tag, Toggle } from './ui'
@@ -557,6 +557,7 @@ export function TraceView({ id, section = 'events' }: { id: string; section?: 'p
           <div className="form-content trace-list">
             <div className="row">
               <Status state={data.state} />
+              <span className="tag">{toolScopes[data.config?.tool_scope || 'all'].name}</span>
               <span className="meta truncate">{data.id}</span>
               <CopyButton text={data.id} />
             </div>

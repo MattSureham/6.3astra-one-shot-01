@@ -148,6 +148,8 @@ def exercise(page: Page, daemon: Service, out: Path, report: Row) -> None:
         "scoped context preview is read only", not project.call("/sessions/" + sid["Nova"])["messages"]
     )
     button("实际注入").click()
+    label("消息工具范围").select_option("answer")
+    expect(button("仅回答时不读取文件")).to_be_disabled()
     post("请给出星港离线交接标记的精确值，并用两条简短建议说明如何在弱网下同步笔记。不调用工具。")
     expect(by(".message:not(.from-user) .message-text")).to_contain_text(token, timeout=260000)
     expect(button("发送")).to_be_visible()
@@ -155,6 +157,12 @@ def exercise(page: Page, daemon: Service, out: Path, report: Row) -> None:
     run_id = next(s["last_run_id"] for s in state()["sessions"] if s["id"] == sid["Nova"])
     trace = project.call("/runs/" + run_id)
     report["reader"] = trace
+    check(
+        "answer-only mode uses selected evidence with tools disabled",
+        trace["config"]["tool_scope"] == "answer"
+        and len(trace["calls"]) == 1
+        and not any(e["kind"].startswith("tool.") for e in trace["events"]),
+    )
     check(
         "answer used retrieved evidence and matched inspector",
         token in trace["calls"][0]["prompt"]
@@ -171,6 +179,7 @@ def exercise(page: Page, daemon: Service, out: Path, report: Row) -> None:
     expect(dialog.locator("pre").first).to_have_text(trace["calls"][0]["prompt"])
     button("执行记录", dialog).click()
     expect(dialog.locator(".event-track")).to_be_visible()
+    expect(dialog).to_contain_text("仅回答")
     check(
         "actual prompts, outputs and event journal", dialog.locator(".event-track details").count() > 1
     )
@@ -200,6 +209,7 @@ def exercise(page: Page, daemon: Service, out: Path, report: Row) -> None:
     # User sees the proposal before approving a real model call.
     fname = "release-" + secrets.token_hex(3) + ".txt"
     content = secrets.token_hex(6)
+    label("消息工具范围").select_option("workspace")
     post(
         f'Use the write tool once to create the new file "{fname}" with exact text "{content}". After approval reply SAVED. No other tools.'
     )
@@ -226,6 +236,12 @@ def exercise(page: Page, daemon: Service, out: Path, report: Row) -> None:
     expect(feedback).to_contain_text(checksum[:12])
     completed = project.call("/runs/" + item["run_id"])
     report["writer"] = completed
+    check(
+        "workspace mode writes with approval and preserves project knowledge",
+        completed["config"]["tool_scope"] == "workspace"
+        and [e["data"]["tool"] for e in completed["events"] if e["kind"] == "tool.request"] == ["write"]
+        and not any(e["kind"] == "memory.active" for e in completed["events"]),
+    )
     check(
         "visible write receipt, tool tokens and file checksum",
         completed["approvals"][0]["result"]["file"]["sha256"] == checksum
@@ -276,13 +292,17 @@ def exercise(page: Page, daemon: Service, out: Path, report: Row) -> None:
     button("新建任务").click()
     label("任务标题").fill("离线身份验证")
     label("任务详情").fill("核对协议与撤销规则，整理测试结论。")
+    label("任务工具范围").select_option("read")
     dialog.get_by_label("负责人").select_option(agent_ids["Atlas"])
     button("创建任务").click()
     by("h3").filter(has_text="离线身份验证").click()
     button("添加子任务").click()
     label("任务标题").fill("设备丢失后的离线撤销")
     dialog.get_by_label("负责人").select_option(agent_ids["Nova"])
+    label("任务工具范围").select_option("workspace")
     label("交付文件").fill(fname)
+    expect(label("任务工具范围").locator("option[value=read]")).to_be_disabled()
+    screen("task-scope")
     button("创建任务").click()
     by("h3").filter(has_text="设备丢失后的离线撤销").click()
     expect(dialog).to_contain_text(fname)
@@ -290,6 +310,11 @@ def exercise(page: Page, daemon: Service, out: Path, report: Row) -> None:
     expect(by(".task-parent")).to_contain_text("离线身份验证")
     tasks = project.call("/tasks")
     child = next(t for t in tasks if t["parent_id"])
+    check(
+        "task levels retain independent owner-selected tool scopes",
+        child["metadata"]["tool_scope"] == "workspace"
+        and next(t for t in tasks if not t["parent_id"])["metadata"]["tool_scope"] == "read",
+    )
     check(
         "task tree and manual completion",
         child["state"] == "done"
@@ -355,6 +380,7 @@ def exercise(page: Page, daemon: Service, out: Path, report: Row) -> None:
     close()
     page.goto(nova_link)
     expect(by(".run-buttons").filter(has_text="已批准写入 1 次")).to_be_visible()
+    expect(label("消息工具范围")).to_have_value("workspace")
     # A non-pinned owner term has no lexical overlap with its English alias.
     # Check the stored record and the reason actually shown in the inspector.
     canonical, alias = "移动端归档集" + secrets.token_hex(2), "Zenith" + secrets.token_hex(3)

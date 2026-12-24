@@ -74,6 +74,7 @@ def test_deferred_task_and_retry_keep_restrictions(db, team, mode):
             c, pid, agent_id=a["id"], title="Inspect", tool_scope=mode, session_id=s["id"]
         )
         assert work["metadata"]["tool_scope"] == mode
+        assert tasks.owner_index(c, pid)[0]["tool_scope"] == mode
         with pytest.raises(DomainError, match="保持原工具范围"):
             runs.queue(c, pid, s["id"], "", task_id=work["id"], tool_scope="all")
         row = runs.queue(c, pid, s["id"], "", task_id=work["id"])

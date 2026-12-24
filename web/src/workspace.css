@@ -811,6 +811,35 @@
 .chip-button.mode {
   flex-shrink: 0;
 }
+.scope-choice {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  position: relative;
+  border-radius: 7px;
+  color: var(--sub);
+}
+.scope-choice select {
+  appearance: none;
+  width: auto;
+  min-height: 0;
+  background: transparent;
+  border: 0;
+  padding: 6px 23px 6px 7px;
+  color: inherit;
+  font-size: 12px;
+  border-radius: inherit;
+}
+.scope-choice svg {
+  position: absolute;
+  right: 5px;
+  pointer-events: none;
+}
+.scope-choice:hover,
+.scope-choice.limited {
+  background: var(--tint);
+  color: var(--accent-text);
+}
 .send-btn {
   width: 33px;
   height: 33px;

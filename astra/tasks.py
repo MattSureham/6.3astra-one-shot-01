@@ -25,7 +25,8 @@ def task(c: Conn, pid: str, key: str) -> Row:
 def owner_index(c: Conn, pid: str) -> list[Row]:
     """Small owner-only rows for the complete task tree, selectors and counts."""
     return c.execute(
-        """SELECT i.id, i.title, i.agent_id, i.session_id, a.name agent_name, t.parent_id, t.state
+        """SELECT i.id, i.title, i.agent_id, i.session_id, a.name agent_name, t.parent_id, t.state,
+           COALESCE(json_extract(i.metadata,'$.tool_scope'),'all') tool_scope
            FROM tasks t JOIN items i ON i.id=t.id JOIN agents a ON a.id=i.agent_id
            WHERE t.project_id=? ORDER BY t.updated_at DESC, i.seq DESC""",
         (pid,),

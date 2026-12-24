@@ -21,6 +21,8 @@ export function params(values: Record<string, string | boolean | number | undefi
   return '?' + p.toString()
 }
 
+export const sessionLink = (project: string, session?: string) => '/' + params({ project, session })
+
 export const busy = (state?: string | null) =>
   !!state && ['queued', 'running', 'waiting', 'stopping'].includes(state)
 export const interrupted = (state?: string | null) => state === 'interrupted' || state === 'failed'

@@ -38,10 +38,18 @@ class Loopback:
         host = headers.get(b"host", b"")
         bad_host = not re.fullmatch(rb"(?:127\.0\.0\.1|localhost|\[::1\])(?::[0-9]{1,5})?", host)
         origin = headers.get(b"origin")
+        # A bookmark or an external link may open the static shell only. The
+        # API and EventSource still require a local same-origin caller.
+        landing = (
+            scope["method"] == "GET"
+            and scope["path"] == "/"
+            and headers.get(b"sec-fetch-mode") == b"navigate"
+            and headers.get(b"sec-fetch-dest") == b"document"
+        )
         forbidden = (
             bad_host
             or (origin is not None and origin != b"http://" + host)
-            or headers.get(b"sec-fetch-site") in (b"cross-site", b"same-site")
+            or (not landing and headers.get(b"sec-fetch-site") in (b"cross-site", b"same-site"))
             or (scope["method"] not in ("GET", "HEAD") and headers.get(b"x-astra") != b"1")
         )
         if forbidden:

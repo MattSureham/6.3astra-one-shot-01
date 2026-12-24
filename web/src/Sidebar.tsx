@@ -23,18 +23,24 @@ import {
   SquarePen,
   Users,
 } from 'lucide-react'
-import { busy, label } from './api'
+import { busy, label, sessionLink } from './api'
 import { useHub } from './context'
 import { Avatar, Brand, IconButton, RuntimeIcon, Status } from './ui'
 import type { Agent, Page, Session } from './types'
 
 function SessionEntry({ item }: { item: Session }) {
-  const { session, goSession, page } = useHub()
+  const { session, goSession, page, state } = useHub()
   return (
-    <button
+    <a
+      href={sessionLink(state.project.id, item.id)}
       className={'session-entry ' + (session?.id === item.id && page === 'chat' ? 'current' : '')}
       title={item.title}
-      onClick={() => goSession(item.id)}
+      aria-current={session?.id === item.id && page === 'chat' ? 'page' : undefined}
+      onClick={(e) => {
+        if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return
+        e.preventDefault()
+        goSession(item.id)
+      }}
     >
       {busy(item.state) ? (
         <Status state={item.state} dot />
@@ -47,7 +53,7 @@ function SessionEntry({ item }: { item: Session }) {
       )}
       <span className="truncate">{item.title}</span>
       {item.state === 'failed' && <i className="fail-dot" />}
-    </button>
+    </a>
   )
 }
 function AgentTree({ agent }: { agent: Agent }) {

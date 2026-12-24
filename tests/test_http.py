@@ -37,6 +37,25 @@ async def test_host_and_request_origin_limits(client):
     assert (await client.get("/api/projects")).json() == []
 
 
+async def test_external_navigation_can_only_open_static_landing_page(tmp_path):
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    (dist / "index.html").write_text("site")
+    app = create_app(tmp_path / "home", dist=dist)
+    headers = {
+        "Sec-Fetch-Site": "cross-site",
+        "Sec-Fetch-Mode": "navigate",
+        "Sec-Fetch-Dest": "document",
+    }
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:4783", headers=headers
+    ) as c:
+        assert (await c.get("/?project=example&session=demo")).text == "site"
+        assert (await c.get("/", headers={"Sec-Fetch-Dest": "iframe"})).status_code == 403
+        assert (await c.get("/api/projects")).status_code == 403
+        assert (await c.post("/api/projects", headers={"X-Astra": "1"})).status_code == 403
+
+
 async def test_crud_archive_visibility_isolation_and_search(client):
     p = (await client.post("/api/projects", json={"name": "A"})).json()
     p2 = (await client.post("/api/projects", json={"name": "A"})).json()

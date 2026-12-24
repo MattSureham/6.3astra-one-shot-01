@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { AlertCircle, Check, PanelLeft, PanelRight, Plus, RefreshCw, Search, X } from 'lucide-react'
-import { api, busy } from './api'
+import { api, busy, sessionLink } from './api'
 import { Hub, type Shared, type Workspace } from './context'
 import { IconButton, Loading } from './ui'
 import { Landing } from './ProjectStart'
@@ -49,9 +49,11 @@ export default function App() {
         const items = await api<Project[]>('/projects')
         setProjects(items)
         if (initial) {
+          const target = new URLSearchParams(location.search).get('project')
           const saved = localStorage.getItem('astra.pid')
           select(
-            items.find((p) => p.id === saved && !p.archived)?.id ||
+            items.find((p) => p.id === target)?.id ||
+              items.find((p) => p.id === saved && !p.archived)?.id ||
               items.find((p) => !p.archived)?.id ||
               items[0]?.id ||
               '',
@@ -131,7 +133,14 @@ function Desk({
     [failure, failed] = useState('')
   const [page, navigate] = useState<Page>('chat'),
     [tick, bump] = useState(0)
-  const [sid, selectSession] = useState(() => localStorage.getItem('astra.sid.' + pid) || '')
+  const [sid, selectSession] = useState(() => {
+    const target = new URLSearchParams(location.search)
+    return (
+      (target.get('project') === pid && target.get('session')) ||
+      localStorage.getItem('astra.sid.' + pid) ||
+      ''
+    )
+  })
   const [anchor, setAnchor] = useState('')
   const [panel, pickPanel] = useState<Panel>('context')
   const [right, setRight] = useState(() => window.innerWidth >= 1130)
@@ -186,9 +195,13 @@ function Desk({
       clearTimeout(timer)
     }
   }, [url, rid, tick])
+  const loaded = !!state
   useEffect(() => {
+    if (!loaded) return
     if (sid) localStorage.setItem('astra.sid.' + pid, sid)
-  }, [sid, pid])
+    // Each tab retains its own selection even when another tab changes localStorage.
+    history.replaceState(null, '', sessionLink(pid, sid))
+  }, [sid, pid, loaded])
   useEffect(() => {
     const nav = matchMedia('(min-width:820px)')
     const aside = matchMedia('(min-width:1130px)')
@@ -207,7 +220,6 @@ function Desk({
   }, [session?.title, state])
   const cursor = useRef<number | undefined>(undefined)
   if (cursor.current === undefined && state) cursor.current = state.cursor
-  const loaded = !!state
   useEffect(() => {
     if (!loaded) return
     let scheduled = 0

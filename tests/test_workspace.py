@@ -278,3 +278,36 @@ def test_edit_requires_one_exact_match(tmp_path, prior, search):
     with pytest.raises(ValueError):
         draft_edit(str(tmp_path), file.name, search, "change", base["sha256"])
     assert file.read_text() == prior
+
+
+def test_checking_an_approval_is_read_only_and_does_not_assume_attribution(root, tmp_path):
+    path = "sub/final.txt"
+    name = Path(root, path)
+    after = secrets.token_hex(8)
+    draft = ws.draft_write(root, path, after)
+    check = ws.compare_write(root, draft)
+    assert check["matches_baseline"] and not check["matches_proposal"] and not check["current_sha256"]
+    assert not name.parent.exists()
+    name.parent.mkdir()
+    name.write_text("independent change")
+    external = name.stat()
+    check = ws.compare_write(root, draft)
+    assert not check["matches_baseline"] and not check["matches_proposal"]
+    assert name.stat().st_mtime_ns == external.st_mtime_ns and name.read_text() == "independent change"
+    name.write_text(after)
+    check = ws.compare_write(root, draft)
+    assert check["matches_proposal"] and not check["matches_baseline"]
+    assert (
+        check["current_sha256"] == check["proposed_sha256"] == hashlib.sha256(after.encode()).hexdigest()
+    )
+    # The same text might have been installed externally. No approval state is inferred.
+    assert "state" not in check and "approved" not in check
+    replacement = ws.draft_write(root, path, "next")
+    assert ws.compare_write(root, replacement)["matches_baseline"]
+    name.unlink()
+    assert not ws.compare_write(root, replacement)["matches_baseline"]
+    outside = tmp_path / "outside"
+    outside.write_text(after)
+    name.symlink_to(outside)
+    with pytest.raises(ValueError):
+        ws.compare_write(root, replacement)

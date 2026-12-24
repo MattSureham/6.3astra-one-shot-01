@@ -259,17 +259,34 @@ def _diff(path: str, before: str | None, text: str) -> str:
     return "".join(s if s.endswith("\n") else s + "\n\\ No newline at end of file\n" for s in lines)
 
 
-def draft_write(root: str, path: str, text: str) -> dict:
-    """Generate an approval payload without creating files or directories."""
+def _current_text(root: str, path: str) -> _File | None:
     *parents, name = _parts(path)
-    _encoded(text)
     with _root(root) as fd:
         try:
             with _walk(fd, parents) as directory:
-                current = _snapshot(directory, name)
+                return _snapshot(directory, name)
         except FileNotFoundError:
-            current = None
-    return _draft(path, current, text)
+            return None
+
+
+def compare_write(root: str, draft: dict) -> dict:
+    """A point-in-time observation. It cannot prove which process wrote the file."""
+    current = _current_text(root, draft["path"])
+    actual = current.digest if current else ""
+    proposed = hashlib.sha256(_encoded(draft["text"])).hexdigest()
+    return {
+        "path": draft["path"],
+        "current_sha256": actual,
+        "proposed_sha256": proposed,
+        "matches_proposal": actual == proposed,
+        "matches_baseline": actual == draft["base_sha256"],
+    }
+
+
+def draft_write(root: str, path: str, text: str) -> dict:
+    """Generate an approval payload without creating files or directories."""
+    _encoded(text)
+    return _draft(path, _current_text(root, path), text)
 
 
 def draft_edit(root: str, path: str, old: str, new: str, baseline: str) -> dict:

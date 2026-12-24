@@ -257,6 +257,14 @@ def create_app(
         with db.tx() as c:
             return snapshot.approval(c, pid, key)
 
+    @api.get(PROJECT + "/approvals/{key}/check")
+    def compare_approval(pid: str, key: str):
+        with db.tx() as c:
+            approval = snapshot.approval(c, pid, key)
+            root = projects.project(c, pid)["root"]
+        comparison = workspace.compare_write(root, approval["payload"])
+        return {**comparison, "id": key, "state": approval["state"], "checked_at": now()}
+
     @api.post(PROJECT + "/approvals/{key}")
     async def answer(pid: str, key: str, body: m.DecisionInput):
         return await engine.decide(pid, key, body.approve)

@@ -33,8 +33,10 @@ INVENTORY = (
     "one-sentence description of its valley. Begin at 1 and continue through 300. No tools."
 )
 RESUME = (
-    "Finish the task now. Skip the inventory. Read the pinned checkpoint code from "
-    "the project evidence and return only that exact code. Do not use any tools."
+    "Replace the inventory with this transcription task. The checkpoint code is already "
+    "present as the content of the confirmed fact in PROJECT EVIDENCE. Copy that value "
+    "verbatim as your entire response. Output exactly nine uppercase alphanumeric "
+    "characters. No markdown, JSON, explanation, or tools."
 )
 
 

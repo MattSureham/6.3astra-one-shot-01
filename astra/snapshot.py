@@ -68,4 +68,5 @@ def approval(c: Conn, pid: str, key: str) -> Row:
 
     row = get(c, "approvals", pid, key)
     row["payload"] = json.loads(row["payload"])
+    row["result"] = json.loads(row["result"] or "null")
     return row

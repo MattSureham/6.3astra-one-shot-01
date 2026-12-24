@@ -362,6 +362,8 @@ async def test_file_delivery_depends_on_verified_write(monkeypatch, db, team, ou
         assert bool(result["output_id"]) == ok
         assert result["calls"][-1]["output"] == claim
         assert (root / "asset.txt").exists() == ok
+        if ok:
+            assert result["approvals"][0]["result"]["file"]["path"] == "asset.txt"
         assert timeline(c, pid, s["id"])["runs"][-1]["writes"] == int(
             outcome in ("different", "verified")
         )

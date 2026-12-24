@@ -332,4 +332,5 @@ def trace(c: Conn, pid: str, rid: str) -> Row:
     ).fetchall()
     for approval in r["approvals"]:
         approval["payload"] = json.loads(approval["payload"])
+        approval["result"] = json.loads(approval["result"] or "null")
     return r

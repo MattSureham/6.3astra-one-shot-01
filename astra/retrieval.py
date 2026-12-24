@@ -171,9 +171,22 @@ def search(
                 c.execute(sql + " AND i.type=? ORDER BY terms.rank LIMIT 32", (*args, kind)).fetchall()
             )
     result = {}
+    # A request to use JSON is not evidence that every turn of an imported
+    # *.json transcript is relevant. Preserve filename lookup for the owner,
+    # and keep matching stems or actual body mentions available to agents.
+    transfer_formats = {"json", "jsonl", "ndjson"}.intersection(terms) if scope.actor else set()
     for pos, row in enumerate(rows):
         if row["id"] in result:
             continue
+        if transfer_formats and row["imported"] and row["type"] == "message":
+            stem, dot, suffix = normalize(row["title"]).rpartition(".")
+            if (
+                dot
+                and suffix in transfer_formats
+                and not set(terms).intersection(tokens(stem))
+                and not set(terms).intersection(tokens(_excerpt(row["text"], terms, 2200)))
+            ):
+                continue
         signal = 0.0
         if terms:
             signal += min(6, math.log1p(-row["lexical"])) + 1.5 / (1 + pos / 9)

@@ -13,6 +13,28 @@ from astra.projects import ProjectInput, create_project, create_session, message
 from astra.retrieval import Scope, build_context, estimate, search
 
 
+@pytest.mark.parametrize("suffix", ["json", "jsonl", "ndjson"])
+def test_file_format_alone_is_not_a_reason_to_inject_an_import(db, team, suffix):
+    pid, _, reader, _, s2 = team
+    unrelated = secrets.token_hex()
+    relevant = secrets.token_hex()
+    name = "alpine." + suffix
+    with db.tx(write=True) as c:
+        data = {
+            "messages": [
+                {"role": "assistant", "text": "botanical record " + unrelated},
+                {"role": "assistant", "text": "Export using " + suffix.upper() + " " + relevant},
+            ]
+        }
+        ingest(c, pid, parse_history(json.dumps(data)), name)
+        query = "Make a " + suffix.upper() + " call to check the latest instruction"
+        evidence = build_context(c, pid, s2["id"], query)
+        assert unrelated not in evidence["rendered"] and relevant in evidence["rendered"]
+        assert len(search(c, Scope(pid, reader), suffix)) == 1
+        assert len(search(c, Scope(pid, reader), name)) == 2
+        assert len(search(c, Scope(pid), suffix)) == 2
+
+
 def test_bilingual_search_and_cold_start_visibility(db, team):
     pid, a, b, s1, s2 = team
     value, secret = secrets.token_hex(8), secrets.token_hex(8)

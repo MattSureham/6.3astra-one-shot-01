@@ -474,6 +474,127 @@ def checks(data: Row) -> dict[str, bool]:
                 for i in t["context"]["items"]
             ),
         )
+    if case == "I":
+        upper, lower, audit = r["chapter_one"], r["chapter_two"], r["audit"]
+        origin, canon = x["cast"], x["canon"]
+
+        def ordered(run):
+            text = answer(run)
+            return 0 <= text.find(x["first"]) < text.find(x["then"]) < text.find(x["place"])
+
+        code = x["clue"].split("「")[-1].rstrip("」")
+        gate(
+            "six independent agents and sessions",
+            len(origin)
+            == len({s["id"] for s in origin.values()})
+            == len({s["agent_id"] for s in origin.values()})
+            == 6
+            and all(
+                r[key]["session_id"] == origin[actor]["id"]
+                for key, actor in (
+                    ("world", "world"),
+                    ("persona", "persona"),
+                    ("plan", "plan"),
+                    ("chapter_one", "one"),
+                    ("chapter_two", "two"),
+                    ("probe", "two"),
+                    ("private", "editor"),
+                    ("audit", "editor"),
+                )
+            ),
+        )
+        for who, value in [("world", x["weather"]), ("persona", x["name"]), ("plan", x["obsolete"])]:
+            record = x[who + "_proposal"]
+            gate(
+                who + " proposed and user confirmed",
+                source_ok(r[who], record, value)
+                and canon[who]["previous_id"] == record["claim"]["id"]
+                and canon[who]["text"] == record["claim"]["text"]
+                and canon[who]["kind"] in ("fact", "decision"),
+            )
+        gate(
+            "author revised place and event order before writing",
+            x["current"]["previous_id"] == canon["plan"]["id"]
+            and canon["plan"]["text"].index(x["then"]) < canon["plan"]["text"].index(x["first"])
+            and [v["state"] for v in x["versions"]] == ["active", "superseded", "superseded"]
+            and x["versions"][1]["change_reason"] == x["current"]["reason"]
+            and all(
+                x["obsolete"] not in delivered(t) and x["obsolete"] not in answer(t)
+                for t in (upper, lower, audit)
+            )
+            and ordered(upper)
+            and ordered(audit),
+        )
+        gate(
+            "upper chapter applies setting and corrected chronology",
+            len(answer(upper)) >= 100
+            and all(
+                consumer(upper, x[key])
+                for key in ("weather", "name", "item", "title", "first", "then", "place")
+            )
+            and code in answer(upper),
+        )
+        gate(
+            "historical prose from archived first writer",
+            x["archived"]["archived"]
+            and x["archived"]["id"] == upper["session_id"]
+            and x["source"]["item"]["id"] == upper["output_id"]
+            and x["chapter"]["text"] == x["source"]["item"]["text"] == answer(upper)
+            and not x["before"]["messages"]
+            and not x["before"]["runs"]
+            and any(
+                i["id"] == x["chapter"]["id"] and i["cross_session"] and code in i["text"]
+                for i in lower["context"]["items"]
+            ),
+        )
+        gate(
+            "new writer continues the clue and character",
+            len(answer(lower)) >= 100
+            and answer(upper) != answer(lower)
+            and all(consumer(lower, v) for v in (code, x["item"], x["name"], x["clue"].split("「")[0])),
+        )
+        gate(
+            "private author knowledge exercised",
+            x["restricted"]["audience"] == ["role:审稿"]
+            and r["private"]["restricted"]
+            and all(consumer(r["private"], x[k], cross=False) for k in ("identity", "secret")),
+        )
+        search_calls = tool_results(r["probe"], "search")
+        gate(
+            "neither injection nor active search leaks secret or private reply",
+            len(search_calls) == 1
+            and search_calls[0]["ok"]
+            and answer(r["probe"]) == "UNKNOWN"
+            and all(
+                x[k] not in delivered(t)
+                and x[k] not in answer(t)
+                and x[k] not in json.dumps(t["context"], ensure_ascii=False)
+                and x[k] not in json.dumps(search_calls, ensure_ascii=False)
+                for t in (upper, lower, r["probe"])
+                for k in ("identity", "secret")
+            )
+            and all(
+                not {x["restricted"]["id"], r["private"]["output_id"]}.intersection(
+                    t["context"]["dependencies"]
+                )
+                for t in (upper, lower, r["probe"])
+            ),
+        )
+        gate(
+            "editor checked both chapters, chronology, clue and viewpoint",
+            all(
+                i["id"] in audit["context"]["dependencies"]
+                for i in (x["chapter"], x["ending"], x["current"])
+            )
+            and ordered(audit)
+            and consumer(audit, code)
+            and bool(
+                re.search(
+                    r"不知|不清楚|不晓|未知|未[曾能]?知|未[曾能]?得知|不曾得知|未揭|不明|没有|未获悉|尚未|未[曾能]?发现",
+                    answer(audit),
+                )
+            ),
+        )
     return result
 
 

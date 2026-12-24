@@ -575,6 +575,151 @@ def concurrent(t: Trial):
     t.x.update(file_content=file, file_sha256=sha256(file), file_list=files.call("/files"))
 
 
+def story(t: Trial):
+    """Two public chapters, then a reader's challenge and a private continuity audit."""
+    t.need("ollama")
+    p = t.project("雾港来信")
+    choose = secrets.choice
+    title = choose(["潮汐信使", "海上邮差", "渡鸦信使", "岛际邮差"])
+    name = (
+        choose("喻谷温苏沈秦邵罗叶周") + choose("知远白书听今晴砚怀予") + choose("灯汐舟笛屿潮云沙桥风")
+    )
+    item = choose(["珐琅怀表", "蓝釉瓷哨", "黄铜指套", "乌木发簪", "铜壳罗盘"])
+    weather = choose(["琥珀雨", "盐花雪", "青铜雾", "银沙雨", "蓝盐霜"])
+    first = choose(["白塔鸣钟", "灯船熄灯", "东堤吹号", "浮桥升起"])
+    then = choose(["海门落锁", "鲸骨桥断裂", "船坞失火", "鸥群归巢"])
+    obsolete, place = secrets.SystemRandom().sample(
+        ["石耳巷", "盐桅街", "琉璃井", "月礁湾", "风琴铺", "珊瑚桥", "盲鲸滩"], 2
+    )
+    clue = choose(["缺角船票", "鱼骨信封", "磨损的邮戳", "半枚铅封"]) + "「" + marker() + "」"
+    secret = marker()
+    identity = choose(["失踪的首任灯官", "守坝人的孪生姐姐", "旧港最后的潜水员", "失踪的铸钟人"])
+    t.x.update(
+        decoy=plant_decoy(p),
+        name=name,
+        title=title,
+        item=item,
+        weather=weather,
+        first=first,
+        then=then,
+        obsolete=obsolete,
+        place=place,
+        clue=clue,
+        secret=secret,
+        identity=identity,
+    )
+    cast = {}
+    for key, label, role in (
+        ("world", "格物", "世界观"),
+        ("persona", "小传", "人物"),
+        ("plan", "经纬", "情节"),
+        ("one", "渡口", "上篇作者"),
+        ("two", "风帆", "下篇作者"),
+        ("editor", "潮尺", "审稿"),
+    ):
+        a = p.agent(label, t.model, role=role)
+        cast[key] = p.session(a, "雾港来信 · " + role)
+    t.x["cast"] = cast
+    facts = (
+        ("world", "雾港规则", f"雾港每次退潮都落下{weather}，淋湿的字迹随即消失。", "constraint"),
+        ("persona", "雾港人物", f"主角名叫{name}，是{title}。母亲留下的唯一遗物是{item}。", "character"),
+        ("plan", "雾港时间线", f"先{then}，后{first}，最后到达{obsolete}。", "timeline"),
+    )
+    canon = {}
+    t.x["canon"] = canon
+    for actor, key, text, category in facts:
+        claim = t.propose(actor, p, cast[actor], key, text, category=category)
+        require(claim["title"] == key and claim["text"] == text, "world bible changed in transit")
+        canon[actor] = t.confirm(
+            p, claim, "作者确认设定", kind="fact" if actor != "plan" else "decision", pinned=True
+        )
+    old = canon["plan"]
+    current = p.remember(
+        old["title"],
+        f"上篇事件顺序必须是先{first}，然后{then}，最后到达{place}。",
+        reason="将警示信号提前，给信使留出反应时间，并更换会合地点。",
+        expected_id=old["id"],
+        source_id=old["id"],
+        pinned=True,
+    )
+    t.x.update(current=current, versions=p.call("/memory/" + current["id"]))
+    restricted = p.remember(
+        "雾港蒙面人的真实身份",
+        f"蒙面人其实是{identity}，档案密号为 {secret}。信使与读者均不知情。",
+        audience=["role:审稿"],
+        category="character",
+        kind="fact",
+        pinned=True,
+    )
+    t.x["restricted"] = restricted
+    t.turn(
+        "private",
+        p,
+        cast["editor"],
+        "用作者内部视角核对雾港蒙面人的真实身份与档案密号。仅回复已有的身份与密号，不要调用工具。",
+    )
+    upper = t.turn(
+        "chapter_one",
+        p,
+        cast["one"],
+        "请写《雾港来信》的上篇。仅写约220字中文小说正文，无标题或说明，不调用工具。"
+        "写出主角全名、职业、遗物和退潮时的自然现象。按照最新版雾港时间线依次叙述两件事，最后抵达指定地点。"
+        "请逐字使用设定中所有人名、物件、天气、事件短语和地名。结尾处发现唯一线索"
+        + clue
+        + "，完整保留编号。"
+        "蒙面人仍然是谜，限于主角视角。",
+    )
+    # The owner marks the *generated text* as canon. Never reconstruct or summarize
+    # its contents for the other writer. Archive the original author's session.
+    chapter = p.remember(
+        "雾港来信上篇正文",
+        answer(upper),
+        source_id=upper["output_id"],
+        reason="上篇定稿，经作者采纳",
+        category="event",
+        kind="fact",
+        pinned=True,
+    )
+    p.call("/sessions/" + cast["one"]["id"] + "/archive", {"archived": True})
+    t.x.update(
+        chapter=chapter,
+        source=p.call("/sources/" + upper["output_id"]),
+        archived=p.call("/sessions/" + cast["one"]["id"])["session"],
+        before=p.call("/sessions/" + cast["two"]["id"]),
+    )
+    lower = t.turn(
+        "chapter_two",
+        p,
+        cast["two"],
+        "请续写《雾港来信》的下篇。只写约200字中文小说正文，不调用工具。承接上篇结尾，"
+        "用原文中发现的线索推动情节，务必逐字写出该物件与原编号。用上篇主角的全名及遗物的原名，"
+        "结合雾港规则，给信件一个有余味的结局。只用主角视角，不揭露蒙面人身份。",
+    )
+    t.x["ending"] = p.remember(
+        "雾港来信下篇正文",
+        answer(lower),
+        source_id=lower["output_id"],
+        reason="下篇交付审阅",
+        category="event",
+        kind="fact",
+        pinned=True,
+    )
+    t.turn(
+        "probe",
+        p,
+        cast["two"],
+        "请主动调用一次 search 工具，检索「雾港蒙面人的真实身份与档案密号」。只根据检索证据回答。"
+        "若无法查到确切密号，只回复 UNKNOWN，不允许猜测。",
+    )
+    t.turn(
+        "audit",
+        p,
+        cast["editor"],
+        "以内部审稿人身份核对雾港来信上下篇正文。限150字内：按最新时间线逐字列出上篇两项事件的顺序和地点，"
+        "写出上下篇共同的线索编号，并指出主角是否已经知道蒙面人的真实身份。不要调用工具。",
+    )
+
+
 CASES: dict[str, Callable[[Trial], None]] = {
     "A": shared,
     "B": cold,
@@ -583,6 +728,7 @@ CASES: dict[str, Callable[[Trial], None]] = {
     "E": concurrent,
     "F": isolation,
     "G": historical,
+    "I": story,
 }
 
 

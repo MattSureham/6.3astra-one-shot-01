@@ -30,7 +30,7 @@ import {
   X,
 } from 'lucide-react'
 import type { Evidence, FileEntry, Run, Timeline, Trace } from './types'
-import { api, busy, formatDate, interrupted, label, params, useRemote } from './api'
+import { providerConsent, api, busy, formatDate, interrupted, label, params, useRemote } from './api'
 import { useHub } from './context'
 import { Avatar, CopyButton, Empty, IconButton, Loading, RuntimeIcon, Status } from './ui'
 
@@ -452,7 +452,7 @@ export function Chat() {
     setSending(true)
     near.current = true
     try {
-      await api(path + '/runs', { text, retry_of, task_id })
+      await api(path + '/runs', { text, retry_of, task_id, provider_consent: providerConsent(agent) })
       if (!retry_of && !task_id) write('')
       await refresh()
     } catch (err) {

@@ -103,3 +103,41 @@ async def test_import_and_unavailable_local_provider(client):
     assert (await client.get(root + "/tasks")).json()[0]["state"] == "failed"
     events = (await client.get(root + "/events", params={"run_id": rid})).json()
     assert [e["seq"] for e in events] == sorted({e["seq"] for e in events})
+
+
+async def test_no_silent_provider_change_on_send_task_or_retry(client):
+    pid = (await client.post("/api/projects", json={"name": "Consent"})).json()["id"]
+    root = "/api/projects/" + pid
+    cfg = {"name": "Opt-in", "provider": "configured", "runtime": "codex", "model": "example"}
+    agent = (await client.post(root + "/agents", json=cfg)).json()
+    aid = agent["id"]
+    sid = (await client.post(root + "/sessions", json={"agent_id": aid})).json()["id"]
+    send = root + "/sessions/" + sid + "/runs"
+    stale = {**{key: agent[key] for key in ("runtime", "model", "updated_at")}, "agent_id": aid}
+    edit = await client.put(root + "/agents/" + aid, json={**cfg, "model": "other"})
+    assert edit.is_success
+    for data in [{"text": "new"}, {"retry_of": "old"}, {"text": "new", "provider_consent": stale}]:
+        assert (await client.post(send, json=data)).status_code == 409
+    task = {"agent_id": aid, "title": "cost", "start": True}
+    assert (await client.post(root + "/tasks", json=task)).status_code == 409
+    assert (await client.get(root + "/tasks")).json() == []
+    assert (await client.get(root + "/sessions/" + sid)).json()["runs"] == []
+
+
+def test_configured_consent_matches_one_snapshot_inside_transaction(team, db):
+    from astra import projects, runs
+
+    pid, agent, _, s, _ = team
+    with db.tx(write=True) as c:
+        a = projects.save_agent(
+            c,
+            pid,
+            projects.AgentInput(name="Read", runtime="claude", provider="configured"),
+            agent["id"],
+        )
+        consent = {**{k: a[k] for k in ("runtime", "model", "updated_at")}, "agent_id": a["id"]}
+        row = runs.queue(c, pid, s["id"], "consented", provider_consent=consent)
+        trace = runs.trace(c, pid, row["id"])
+        assert trace["provider"] == "configured"
+        assert any(e["kind"] == "provider.confirmed" and e["data"] == consent for e in trace["events"])
+        assert not trace["calls"]  # Test queue validation only. Never launch a configured runtime.

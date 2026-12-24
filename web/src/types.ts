@@ -32,6 +32,7 @@ export type AgentConfig = {
   budget: number
 }
 export type Agent = Omit<AgentConfig, 'orchestrator'> & {
+  updated_at: string
   id: string
   project_id: string
   archived: number

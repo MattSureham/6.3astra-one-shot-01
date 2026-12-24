@@ -299,8 +299,21 @@ def create_app(
     @api.post(PROJECT + "/tasks")
     async def new_task(pid: str, body: m.TaskInput):
         with db.tx(write=True) as c:
-            work = tasks.create_task(c, pid, **body.model_dump(exclude={"start"}))
-            row = runs.queue(c, pid, work["session_id"], "", task_id=work["id"]) if body.start else None
+            work = tasks.create_task(c, pid, **body.model_dump(exclude={"start", "provider_consent"}))
+            row = (
+                runs.queue(
+                    c,
+                    pid,
+                    work["session_id"],
+                    "",
+                    task_id=work["id"],
+                    provider_consent=body.provider_consent.model_dump()
+                    if body.provider_consent
+                    else None,
+                )
+                if body.start
+                else None
+            )
             work = tasks.task(c, pid, work["id"])
         if row:
             engine.launch(row)

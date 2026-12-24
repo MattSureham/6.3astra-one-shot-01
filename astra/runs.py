@@ -13,7 +13,14 @@ from .tasks import finish_task, task
 
 
 def queue(
-    c: Conn, pid: str, sid: str, text: str, *, task_id: str | None = None, retry_of: str | None = None
+    c: Conn,
+    pid: str,
+    sid: str,
+    text: str,
+    *,
+    task_id: str | None = None,
+    retry_of: str | None = None,
+    provider_consent: Row | None = None,
 ) -> Row:
     project(c, pid, writable=True)
     session = get(c, "sessions", pid, sid)
@@ -27,6 +34,18 @@ def queue(
         "会话正在执行，请先中断或新建另一条会话",
         409,
     )
+    # Compare under the same write lock as queueing. A stale browser, task launch
+    # or retry cannot silently switch an intended local call to a paid provider.
+    if agent["provider"] == "configured":
+        expected = {
+            "agent_id": agent["id"],
+            "runtime": agent["runtime"],
+            "model": agent["model"],
+            "updated_at": agent["updated_at"],
+        }
+        require(provider_consent == expected, "请核对最新 Agent 配置并确认本次调用的 CLI 提供方。", 409)
+    else:
+        require(provider_consent is None, "运行时已变更，请核对最新 Agent 配置。", 409)
     private = bool(session["private"])
     provenance = []
     if retry_of:
@@ -99,6 +118,8 @@ def queue(
         created_at=now(),
     )
     insert(c, "runs", row)
+    if provider_consent:
+        event(c, pid, "provider.confirmed", provider_consent, sid, rid)
     event(c, pid, "run.queued", {"id": rid, "agent_id": agent["id"]}, sid, rid)
     return {k: v for k, v in row.items() if k != "config"}
 

@@ -1,3 +1,4 @@
+import type { Agent } from './types'
 import { useCallback, useEffect, useState } from 'react'
 
 export async function api<T>(path: string, data?: unknown, method?: string): Promise<T> {
@@ -161,3 +162,18 @@ export const knowledgeColor = (kind?: string) =>
         ? 'violet'
         : 'green'
 export const runtimeNames = ['ollama', 'codex', 'claude', 'opencode', 'dsh']
+
+/** Explicit, one-run disclosure, bound to the revision displayed in this browser. */
+export function providerConsent(agent?: Agent) {
+  if (!agent) throw new Error('找不到负责人，请刷新项目。')
+  if (agent.provider !== 'configured') return undefined
+  const title = agent.name + ' · ' + label(agent.runtime) + ' · ' + agent.model
+  if (
+    !window.confirm(
+      title + '\n\n允许此次执行将任务、获准的项目证据及工具结果发送给 CLI 已配置的提供方？可能产生费用。',
+    )
+  ) {
+    throw new Error('已取消，本次请求尚未发送。')
+  }
+  return { agent_id: agent.id, runtime: agent.runtime, model: agent.model, updated_at: agent.updated_at }
+}

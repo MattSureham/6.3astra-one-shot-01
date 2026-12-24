@@ -451,6 +451,7 @@ export function SourceView({ id }: { id: string }) {
 }
 
 const eventNames: Record<string, string> = {
+  'provider.confirmed': '已确认提供方',
   'run.queued': '进入队列',
   'run.running': '开始执行',
   'call.started': '调用模型',

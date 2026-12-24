@@ -17,11 +17,21 @@ class ArchiveInput(Input):
     archived: bool
 
 
+class ProviderConsent(Input):
+    """Snapshot accepted by the owner for one external run."""
+
+    agent_id: str
+    runtime: str
+    model: str
+    updated_at: str
+
+
 class ChatInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     text: str = Field(default="", max_length=32000)
     task_id: str | None = None
     retry_of: str | None = None
+    provider_consent: ProviderConsent | None = None
 
 
 class KnowledgeInput(Input):
@@ -50,6 +60,7 @@ class TaskInput(Input):
     session_id: str | None = None
     private: bool = False
     start: bool = False
+    provider_consent: ProviderConsent | None = None
 
 
 class TaskUpdate(Input):

@@ -18,7 +18,7 @@ import {
   TriangleAlert,
   Users,
 } from 'lucide-react'
-import { api, busy, formatDate, label } from './api'
+import { providerConsent, api, busy, formatDate, label } from './api'
 import { useHub } from './context'
 import { defaultConfig, ProjectStart } from './ProjectStart'
 import {
@@ -635,6 +635,7 @@ function NewTask({ parent, target }: { parent?: Task; target?: Agent }) {
             agent_id: member,
             parent_id: parentId || null,
             start,
+            provider_consent: start ? providerConsent(state.agents.find((a) => a.id === member)) : undefined,
             private: private_,
           })
           await refresh()
@@ -792,7 +793,10 @@ function TaskInfo({ id }: { id: string }) {
                 className="btn primary"
                 onClick={() =>
                   void act(async () => {
-                    await api(url + '/sessions/' + work.session_id + '/runs', { task_id: id })
+                    await api(url + '/sessions/' + work.session_id + '/runs', {
+                      task_id: id,
+                      provider_consent: providerConsent(state.agents.find((a) => a.id === work.agent_id)),
+                    })
                     dismiss()
                     goSession(work.session_id)
                   })

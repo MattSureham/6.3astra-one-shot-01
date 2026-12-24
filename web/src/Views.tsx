@@ -25,7 +25,7 @@ import {
   SlidersHorizontal,
   SquareArrowOutUpRight,
 } from 'lucide-react'
-import { api, busy, categories, formatDate, label, params, relative, useRemote } from './api'
+import { providerConsent, api, busy, categories, formatDate, label, params, relative, useRemote } from './api'
 import { useHub } from './context'
 import { Access, Avatar, Empty, IconButton, Loading, Options, Status, Tag } from './ui'
 import type { Evidence, Memory, Task } from './types'
@@ -227,7 +227,10 @@ function TaskCard({ work }: { work: Task }) {
             title={'执行任务 ' + work.title}
             onClick={() =>
               void act(async () => {
-                await api(url + '/sessions/' + work.session_id + '/runs', { task_id: work.id })
+                await api(url + '/sessions/' + work.session_id + '/runs', {
+                  task_id: work.id,
+                  provider_consent: providerConsent(agent),
+                })
                 goSession(work.session_id)
               })
             }

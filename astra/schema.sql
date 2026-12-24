@@ -53,6 +53,8 @@ CREATE TABLE IF NOT EXISTS knowledge (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS current_knowledge ON knowledge(project_id,key_norm) WHERE state='active';
 CREATE INDEX IF NOT EXISTS memory_state ON knowledge(project_id,state,pinned);
+CREATE INDEX IF NOT EXISTS active_vocabulary ON knowledge(project_id,id)
+ WHERE category='term' AND kind='fact' AND state='active';
 CREATE TABLE IF NOT EXISTS sources (
  id TEXT PRIMARY KEY, project_id TEXT NOT NULL, memory_id TEXT NOT NULL REFERENCES knowledge(id),
  item_id TEXT, actor_id TEXT, note TEXT NOT NULL, created_at TEXT NOT NULL,

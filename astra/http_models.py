@@ -35,6 +35,7 @@ class ChatInput(BaseModel):
 
 
 class KnowledgeInput(Input):
+    aliases: list[str] | None = Field(default=None, max_length=8)
     key: str = Field(min_length=1, max_length=160)
     text: str = Field(min_length=1, max_length=20000)
     category: str = "note"

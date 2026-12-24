@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 
+from . import glossary
 from .db import Conn, DomainError, Row, encode, event, get, insert, now, one, require, uid
 from .items import add_item, check_audience, decode_item, digest, exclude, inherit_rules, link, normalize
 
@@ -165,8 +166,9 @@ def list_memory(
         conditions.append("k.state=?")
         args.append(state)
     if q:
-        conditions.append("(instr(lower(i.title),lower(?))>0 OR instr(lower(i.text),lower(?))>0)")
-        args.extend([q, q])
+        conditions.append("""(instr(lower(i.title),lower(?))>0 OR instr(lower(i.text),lower(?))>0
+            OR EXISTS (SELECT 1 FROM json_each(i.metadata,'$.aliases') WHERE instr(lower(value),lower(?))>0))""")
+        args.extend([q, q, q])
     return [
         decode_item(r)
         for r in c.execute(
@@ -189,6 +191,7 @@ def remember(
     key: str,
     text: str,
     category: str | None = None,
+    aliases: list[str] | None = None,
     kind: str | None = None,
     reason: str = "",
     audience: list[str] | None = None,
@@ -217,6 +220,11 @@ def remember(
     if pinned is None:
         pinned = bool(base and base["pinned"])
     key, text = key.strip(), text.strip()
+    eligible = not actor_id and category == "term" and kind == "fact"
+    require(eligible or not aliases, "只有项目所有者确认的领域术语可以配置别名")
+    if aliases is None and base and eligible:
+        aliases = base["metadata"].get("aliases")
+    aliases = glossary.names(key, aliases or [])
     norm = normalize(key)
     source = get(c, "items", project, source_id) if source_id else None
     if actor_id:
@@ -249,7 +257,11 @@ def remember(
             target["state"] == "conflict" and target["key_norm"] == norm, "冲突已解决或标题不匹配", 409
         )
         require(reason.strip(), "请记录解决分歧的理由")
-    signature = digest(encode([text, kind, category, audience, until, bool(pinned)]))
+    # Preserve digests of all earlier versions that had no aliases.
+    parts = [text, kind, category, audience, until, bool(pinned)]
+    if aliases:
+        parts.append(sorted(map(normalize, aliases)))
+    signature = digest(encode(parts))
     same = c.execute(
         MEMORY_SQL
         + """ WHERE k.project_id=? AND k.key_norm=? AND k.digest=?
@@ -295,7 +307,7 @@ def remember(
         audience=audience,
         expires_at=until,
         excluded="conflict" if conflict else "",
-        metadata={"category": category, "version": version},
+        metadata={"category": category, "version": version, **({"aliases": aliases} if aliases else {})},
     )
     insert(
         c,

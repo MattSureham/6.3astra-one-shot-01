@@ -16,11 +16,10 @@ from .items import (
     needs_identity,
     normalize,
     require_file_access,
-    tokens,
 )
 from .projects import message, project
 from .protocol import MAX_TOOL_CHARS, read_window
-from .retrieval import Scope, budget_rows, can_access, estimate, search, stale_refs
+from .retrieval import Scope, agent_hits, budget_rows, can_access, estimate, stale_refs
 
 if TYPE_CHECKING:
     from .engine import Engine
@@ -165,11 +164,16 @@ class Broker:
         require(query.strip(), "请提供检索关键词")
         with self.db.tx(write=True) as c:
             self._current(c)
-            rows = search(c, self.scope, query, exclude_id=self.run["input_id"], limit=20)
             budget = min(1600, self.agent["budget"])
-            items, _, content = budget_rows(
-                rows, budget, tokens(query, query=True), self.sid, self.ctx["since"], max_items=8
-            )
+            for aliases in (True, False):
+                rows, terms, required = agent_hits(
+                    c, self.scope, query, exclude_id=self.run["input_id"], limit=20, aliases=aliases
+                )
+                items, _, content = budget_rows(
+                    rows, budget, terms, self.sid, self.ctx["since"], max_items=8
+                )
+                if not required - {r["id"] for r in items}:
+                    break
             self._record(c, query, items, budget)
             return {"evidence": content, "count": len(items)}
 

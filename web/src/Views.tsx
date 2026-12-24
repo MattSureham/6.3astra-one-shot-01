@@ -165,6 +165,9 @@ export function MemoryPage() {
                     <Access state={state} audience={x.audience} />
                   </span>
                   <b className="knowledge-name">{x.title}</b>
+                  {x.metadata.aliases?.length && (
+                    <span className="meta">别名 · {x.metadata.aliases.join('、')}</span>
+                  )}
                   <span className="clamp-3">{x.text}</span>
                   <span className="row meta">
                     <span>{x.agent_name || '你'}</span>

@@ -147,7 +147,8 @@ def add_item(
     )
     insert(c, "items", row)
     seq = c.execute("SELECT last_insert_rowid() n").fetchone()["n"]
-    index(c, seq, title, text)
+    aliases = (metadata or {}).get("aliases", []) if item_type == "memory" else []
+    index(c, seq, " ".join([title, *aliases]), text)
     if parents:
         link(c, project, parents, item_id)
     return decode_item({**row, "seq": seq})

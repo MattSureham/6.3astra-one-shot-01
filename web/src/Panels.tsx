@@ -229,6 +229,7 @@ function EvidenceRow({ item, index, stale }: { item: PacketItem; index: number; 
       </div>
       {expanded && (
         <div className="evidence-body">
+          {item.aliases?.length && <p className="meta">术语别名 · {item.aliases.join('、')}</p>}
           <p>{item.text}</p>
           {item.truncated && <small>已按预算截取相关片段</small>}
           <div className="reason">

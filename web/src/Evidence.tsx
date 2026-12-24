@@ -124,6 +124,18 @@ export function MemoryEditor({
   const [text, write] = useState(initial?.text || source?.text || '')
   const [kind, type] = useState(initial?.kind || (source ? 'unverified' : 'fact'))
   const [category, group] = useState(initial?.category || 'note')
+  const [alternativeNames, rename] = useState(initial?.metadata.aliases?.join('，') || '')
+  const glossary = category === 'term' && kind === 'fact'
+  const aliases = glossary
+    ? Array.from(
+        new Set(
+          alternativeNames
+            .split(/[，,、\n]/)
+            .map((v) => v.trim())
+            .filter(Boolean),
+        ),
+      )
+    : []
   const [reason, explain] = useState(''),
     [until, end] = useState(localTime(initial?.expires_at))
   const [pinned, pin] = useState(!!initial?.pinned)
@@ -137,6 +149,7 @@ export function MemoryEditor({
     original.text === text &&
     original.kind === kind &&
     original.category === category &&
+    JSON.stringify(original.metadata.aliases || []) === JSON.stringify(aliases) &&
     !!original.pinned === pinned &&
     localTime(original.expires_at) === until &&
     original.audience.join('|') === audience.join('|')
@@ -153,7 +166,12 @@ export function MemoryEditor({
         close={close}
         ok={resolve ? '解决冲突' : original ? '保存新版本' : '保存记忆'}
         disabled={
-          same || !key.trim() || !text.trim() || !!(initial && !reason.trim()) || (widened && !confirmed)
+          same ||
+          !key.trim() ||
+          !text.trim() ||
+          !!(initial && !reason.trim()) ||
+          (widened && !confirmed) ||
+          aliases.length > 8
         }
         submit={async () => {
           const result = await api<Memory & { outcome: string }>(url + '/memory', {
@@ -161,6 +179,7 @@ export function MemoryEditor({
             text,
             kind,
             category,
+            aliases,
             reason,
             audience,
             pinned,
@@ -203,6 +222,20 @@ export function MemoryEditor({
             </select>
           </label>
         </div>
+        {glossary && (
+          <label>
+            术语别名 <span className="optional">选填</span>
+            <input
+              value={alternativeNames}
+              onChange={(e) => rename(e.target.value)}
+              placeholder="例如，单点登录，SSO，Single Sign-On"
+              maxLength={650}
+            />
+            <small className={aliases.length > 8 ? 'amber-ink' : ''}>
+              用逗号分隔，最多 8 个。检索完整名称或任一别名时，也会查找其他称呼。
+            </small>
+          </label>
+        )}
         <label>
           内容
           <textarea
@@ -301,6 +334,7 @@ export function Versions({ id }: { id: string }) {
                 <Access state={state} audience={v.audience} />
               </div>
               <h3>{v.title}</h3>
+              {v.metadata.aliases?.length && <p className="meta">别名 · {v.metadata.aliases.join('、')}</p>}
               <p className="plain">{v.text}</p>
               <p className="meta">
                 {categories[v.category]} · {formatDate(v.created_at, true)} {v.pinned ? ' · 置顶' : ''}

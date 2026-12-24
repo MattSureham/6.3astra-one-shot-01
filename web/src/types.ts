@@ -68,7 +68,8 @@ export type Evidence = {
   audience: string[]
   excluded: string
   imported?: number
-  metadata: Record<string, string | number>
+  metadata: { aliases?: string[]; deliverable?: string; tool?: string; import_id?: string; line?: number }
+  aliases?: string[]
   kind?: string
   category?: string
   version?: number

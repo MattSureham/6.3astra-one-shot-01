@@ -6,6 +6,7 @@ import math
 import re
 from dataclasses import dataclass
 
+from . import glossary
 from .db import Conn, Row, encode, get, now, require
 from .items import FILE_GRANT, decode_item, needs_identity, normalize, tokens, visible_to
 from .memory import timestamp
@@ -147,6 +148,8 @@ def search(
     if exclude_id:
         conditions.append("i.id<>?")
         args.append(exclude_id)
+    if scope.actor is None and compact:
+        q, _ = glossary.expand(c, scope, q)
     terms = tokens(q, query=True)
     order, sql = "i.seq DESC", SELECT
     if terms:
@@ -222,6 +225,39 @@ def _extra(c: Conn, scope: Scope, clause: str, args: tuple, limit: int) -> list[
     ).fetchall()
 
 
+def agent_hits(
+    c: Conn, scope: Scope, query: str, *, exclude_id: str | None, limit: int, aliases: bool = True
+) -> tuple[list[Row], list[str], set[str]]:
+    """Every expanded search must also return the vocabulary it depended on."""
+    expanded, matched = glossary.expand(c, scope, query) if aliases else (query, {})
+    terms = tokens(expanded, query=True)
+    rows = search(c, scope, expanded, exclude_id=exclude_id, limit=limit) if terms else []
+    if not matched:
+        return rows, terms, set()
+    terms_added = set(terms) - set(tokens(query, query=True))
+    definitions = []
+    for row in _extra(
+        c, scope, "i.id IN (SELECT value FROM json_each(?))", (encode(list(matched)),), len(matched)
+    ):
+        why = "匹配领域术语「" + matched[row["id"]] + "」"
+        definition = _result(row, terms, 13, [why])
+        definitions.append(definition)
+    if len(definitions) != len(matched):
+        # Fail closed if an expiry boundary fell between reads.
+        return agent_hits(c, scope, query, exclude_id=exclude_id, limit=limit, aliases=False)
+    more = []
+    for row in rows:
+        if row["id"] in matched:
+            continue
+        words = terms_added.intersection(tokens(row["title"] + " " + _excerpt(row["text"], terms, 2200)))
+        if words:
+            row["reasons"].append("术语扩展命中 " + "、".join(t for t in terms if t in words)[:64])
+            row["score"] += min(4, len(words) * 1.5)
+        more.append(row)
+    more.sort(key=lambda x: (x["score"], x["seq"]), reverse=True)
+    return (definitions + more)[:limit], terms, set(matched)
+
+
 def diversify(rows: list[Row], terms: list[str], limit: int = 18) -> list[Row]:
     """Select complementary evidence instead of spending every slot on one subtopic.
 
@@ -270,6 +306,8 @@ def _line(r: Row, text: str) -> str:
             "unverified": "待核实",
         }[r["kind"]]
         title = f"{label} v{r['version']} · {r['title']}"
+        if names := r["metadata"].get("aliases"):
+            title += " · 别名 " + "、".join(names)
     elif r["type"] == "task":
         title = f"任务 {r['task_state']} · {r['title']}"
     elif r["type"] == "workspace":
@@ -350,6 +388,8 @@ def budget_rows(
             cross_session=bool(r.get("session_id") and r["session_id"] != session_id),
             updated=bool(cut and r["created_at"] > cut),
         )
+        if names := r.get("metadata", {}).get("aliases"):
+            entry["aliases"] = names
         chosen.append(entry)
         used += cost
         rendered.append(_line(r, excerpt))
@@ -365,6 +405,7 @@ def build_context(
     task_id: str | None = None,
     exclude_id: str | None = None,
     budget: int | None = None,
+    _aliases: bool = True,
 ) -> Row:
     p = project(c, pid)
     session = get(c, "sessions", pid, sid)
@@ -380,7 +421,9 @@ def build_context(
     tokens_limit = budget or actor["budget"]
     require(256 <= tokens_limit <= 32768, "上下文预算不在允许范围内")
     cut, at = session["last_context_at"], now()
-    terms = tokens(q, query=True)
+    matching, terms, required = agent_hits(
+        c, scope, q, limit=56, exclude_id=exclude_id, aliases=_aliases
+    )
     entries: dict[str, Row] = {}
 
     def add(row: Row, base: float, why: str) -> None:
@@ -392,9 +435,8 @@ def build_context(
             entries[row["id"]]["reasons"].append(why)
             entries[row["id"]]["score"] += base
 
-    if terms:
-        for r in search(c, scope, q, limit=56, exclude_id=exclude_id):
-            entries[r["id"]] = r
+    for r in matching:
+        entries[r["id"]] = r
     for r in _extra(c, scope, "k.pinned=1 AND k.state='active'", (), 16):
         add(r, 13, "项目置顶")
     if task_id:
@@ -478,6 +520,7 @@ def build_context(
                 row["reasons"].append("与未完成任务的主题相符")
         structural = (
             row.get("pinned")
+            or row["id"] in required
             or row.get("session_id") == sid
             or (task_id and row.get("task_id") == task_id)
             or (row["type"] == "task" and row.get("agent_id") == actor["id"])
@@ -489,6 +532,12 @@ def build_context(
         else:
             low.append({"id": row["id"], "title": row["title"], "reason": "关联较弱且未补充新关键词"})
     selected, omitted, rendered = budget_rows(useful, tokens_limit, terms, sid, cut)
+    if required - {r["id"] for r in selected}:
+        # No derived hints (including scores and reasons) may escape the
+        # budget, audience or invalidation of their source vocabulary.
+        return build_context(
+            c, pid, sid, q, task_id=task_id, exclude_id=exclude_id, budget=budget, _aliases=False
+        )
     omitted = (omitted + low + redundant)[:30]
     # The owner can inspect why old versions were excluded. Their bodies never
     # reach the generated prompt or an agent-facing search tool.

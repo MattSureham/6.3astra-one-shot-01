@@ -24,3 +24,28 @@ def test_default_is_reused_or_left_offline_with_no_models(monkeypatch, tmp_path,
     )
     with local.local_provider(auto=True) as url:
         assert url == local.DEFAULT_URL
+
+
+def test_daemon_ready_message_follows_binding_and_port_collision_is_safe(tmp_path):
+    import socket
+
+    import pytest
+
+    from scripts.live import Service
+
+    service = Service(tmp_path, "http://127.0.0.1:1")
+    with socket.socket() as busy:
+        busy.bind(("127.0.0.1", 0))
+        busy.listen()
+        busy.setblocking(False)
+        port = busy.getsockname()[1]
+        with pytest.raises(RuntimeError, match="could not start"):
+            service.start(port=port)
+        assert not service.starts
+        assert "Astra 工作台已就绪" not in (tmp_path / "service-0.log").read_text()
+        with pytest.raises(BlockingIOError):
+            busy.accept()
+    with service:
+        assert len(service.starts) == 1
+        assert service.client.call("/health")["ok"]
+        assert "Astra 工作台已就绪  " + service.client.url in (tmp_path / "service-0.log").read_text()

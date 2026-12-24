@@ -3,22 +3,29 @@
 import argparse
 import os
 import threading
-import time
 import webbrowser
 from pathlib import Path
 
 import uvicorn
 
 from .app import create_app
-from .local import is_ready, local_provider
+from .local import local_provider
 
 
-def open_workbench(url: str) -> None:
-    for _ in range(80):
-        if is_ready(url, "/api/health"):
-            webbrowser.open(url)
-            break
-        time.sleep(0.15)
+class WorkbenchServer(uvicorn.Server):
+    """Never advertise an address (or open another process's page) before binding."""
+
+    def __init__(self, config: uvicorn.Config, auto_open: bool):
+        super().__init__(config)
+        self.auto_open = auto_open
+
+    async def startup(self, sockets=None) -> None:
+        await super().startup(sockets)
+        if self.started:
+            address = f"http://127.0.0.1:{self.config.port}"
+            print(f"Astra 工作台已就绪  {address}  ·  按 Ctrl+C 结束服务", flush=True)
+            if self.auto_open:
+                threading.Thread(target=webbrowser.open, args=(address,), daemon=True).start()
 
 
 def main():
@@ -41,13 +48,9 @@ def main():
     if not 1 <= args.port <= 65535 or not 0 < args.timeout <= 86400:
         parser.error("端口或超时无效")
     os.umask(0o077)
-    address = f"http://127.0.0.1:{args.port}"
     with local_provider(args.ollama_url, auto=args.auto_ollama) as url:
         app = create_app(args.home, url, timeout=args.timeout, parallel=args.parallel)
-        print(f"Astra 工作台  {address}  ·  按 Ctrl+C 结束服务", flush=True)
-        if args.open:
-            threading.Thread(target=open_workbench, args=(address,), daemon=True).start()
-        uvicorn.run(
+        config = uvicorn.Config(
             app,
             host="127.0.0.1",
             port=args.port,
@@ -56,6 +59,7 @@ def main():
             timeout_graceful_shutdown=3,
             ws="none",
         )
+        WorkbenchServer(config, args.open).run()
 
 
 if __name__ == "__main__":

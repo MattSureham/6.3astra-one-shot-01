@@ -219,8 +219,9 @@ class Trial:
             self.report["boots"].append(boot)
             try:
                 # Do not send even a single request unless our own server won the bind.
-                wait_for(lambda: base in log.read_text() or p.poll() is not None, 20)
-                require(p.poll() is None and base in log.read_text(), "cannot bind private test daemon")
+                ready = "Astra 工作台已就绪  " + base
+                wait_for(lambda: ready in log.read_text() or p.poll() is not None, 20)
+                require(p.poll() is None and ready in log.read_text(), "cannot bind private test daemon")
                 boot["health"] = api.get("/api/health").raise_for_status().json()
                 yield
             finally:

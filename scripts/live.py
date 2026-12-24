@@ -209,6 +209,9 @@ class Service:
             )
         deadline = time.monotonic() + 40
         while self.child.poll() is None and time.monotonic() < deadline:
+            if "Astra 工作台已就绪  " + url not in log.read_text(encoding="utf-8", errors="replace"):
+                time.sleep(0.04)
+                continue
             try:
                 health = self.client.call("/health")
                 self.starts.append(

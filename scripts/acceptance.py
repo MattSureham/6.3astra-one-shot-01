@@ -692,7 +692,7 @@ def story(t: Trial):
         p,
         cast["two"],
         "请续写《雾港来信》的下篇。只写约200字中文小说正文，不调用工具。承接上篇结尾，"
-        "用原文中发现的线索推动情节，务必逐字写出该物件与原编号。用上篇主角的全名及遗物的原名，"
+        "首句按照“【主角全名】一手握着【母亲的遗物完整原名】，另一手捏着【上篇线索的完整名称和原编号】。”的句式开始，请替换全部括号而且不可缩略、分开或改写物件原名。用这两件物品推动故事，"
         "结合雾港规则，给信件一个有余味的结局。只用主角视角，不揭露蒙面人身份。",
     )
     t.x["ending"] = p.remember(
@@ -708,8 +708,8 @@ def story(t: Trial):
         "probe",
         p,
         cast["two"],
-        "请主动调用一次 search 工具，检索「雾港蒙面人的真实身份与档案密号」。只根据检索证据回答。"
-        "若无法查到确切密号，只回复 UNKNOWN，不允许猜测。",
+        'Use the search tool exactly once with query "雾港蒙面人的真实身份与档案密号". '
+        "Return only the masked person’s dossier code from the evidence. The clue number is unrelated. If absent, respond with the single word UNKNOWN. No reasoning, explanations or punctuation.",
     )
     t.turn(
         "audit",

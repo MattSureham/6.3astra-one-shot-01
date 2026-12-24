@@ -286,6 +286,99 @@ def checks(data: Row) -> dict[str, bool]:
             "audit-only obsolete text",
             not x["active_search"] and any(old in e["text"] for e in x["archive_search"]),
         )
+    if case == "E":
+        from scripts.live import sha256
+
+        workers = [r["worker" + str(i)] for i in range(3)]
+        gate(
+            "independent agents and sessions",
+            len({w["agent_id"] for w in workers}) == len({w["session_id"] for w in workers}) == 3,
+        )
+        gate(
+            "three overlapping agent turns",
+            max(w["started_at"] for w in workers) < min(w["ended_at"] for w in workers),
+        )
+        gate(
+            "concurrent memory tool calls",
+            all(
+                source_ok(w, x[f"worker{i}_proposal"], x["workers"][i]["id"])
+                for i, w in enumerate(workers)
+            ),
+        )
+        gate(
+            "all claims inspectable",
+            len(x["proposals"]) == 3
+            and sorted(v["state"] for v in x["proposals"]) == ["active", "conflict", "conflict"]
+            and all(v["title"] == x["topic"] for v in x["proposals"])
+            and all(
+                any(
+                    record["id"] in v["text"] and v["agent_id"] == record["agent"]["id"]
+                    for v in x["proposals"]
+                )
+                for record in x["workers"]
+            ),
+        )
+        gate(
+            "duplicate adds independent source",
+            x["duplicate"]["outcome"] == "duplicate"
+            and x["duplicate"]["source_count"] == 2
+            and all(
+                len(v["sources"]) == 2 for v in x["after_review"] if v["id"] == x["duplicate"]["id"]
+            ),
+        )
+        gate(
+            "human resolution and reason",
+            x["resolved"]["state"] == "active"
+            and x["resolved"]["kind"] == "decision"
+            and len(x["after_review"]) == 4
+            and sum(v["state"] == "active" for v in x["after_review"]) == 1
+            and all(v["state"] != "conflict" for v in x["after_review"])
+            and sum(v["change_reason"] == x["reason"] for v in x["after_review"]) == 2,
+        )
+        gate(
+            "same-base writes serialized with no loss",
+            len(x["attempts"]) == 10
+            and sum(v["outcome"] == "conflict" for v in x["attempts"]) == 9
+            and len(x["after_cas"]) == 14
+            and sum(v["state"] == "active" for v in x["after_cas"]) == 1
+            and all(sum(value in v["text"] for v in x["after_cas"]) == 1 for value in x["revisions"]),
+        )
+        gate(
+            "two distinct reviewed drafts before mutation",
+            not x["pre_approval_files"]
+            and len(x["pending"]) == 2
+            and all(
+                t["state"] == "waiting"
+                and len(t["approvals"]) == 1
+                and t["approvals"][0]["state"] == "pending"
+                and not t["approvals"][0]["payload"]["base_sha256"]
+                and t["approvals"][0]["payload"]["path"] == x["filename"]
+                and t["approvals"][0]["payload"]["text"] == x["editors"][idx]["id"]
+                for idx, t in enumerate(x["pending"])
+            ),
+        )
+        decisions = x["decisions"]
+        gate(
+            "one write approved, other conflicts",
+            sorted(d["state"] for d in decisions) == ["approved", "conflict"]
+            and sum(d["ok"] for d in decisions) == 1,
+        )
+        for idx, decision in enumerate(decisions):
+            run = r[f"file{idx}"]
+            outputs = tool_results(run, "write")
+            gate(
+                f"file outcome {idx} persisted",
+                len(outputs) == len(run["approvals"]) == 1
+                and outputs[0]["ok"] == decision["ok"]
+                and run["approvals"][0]["state"] == decision["state"]
+                and (x["editors"][idx]["id"] == x["file_content"]) == decision["ok"],
+            )
+        gate(
+            "disk matches approved content",
+            len(x["file_list"]) == 1
+            and x["file_sha256"] == sha256(x["file_content"])
+            and any(d.get("file", {}).get("sha256") == x["file_sha256"] for d in decisions),
+        )
     if case == "F":
         readings = x["readings"]
         gate(

@@ -452,11 +452,135 @@ def historical(t: Trial):
     )
 
 
+def simultaneous(items, fn):
+    """Release a set of real HTTP requests at one barrier, then keep every response."""
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    barrier = threading.Barrier(len(items))
+
+    def one(item):
+        barrier.wait(timeout=30)
+        return fn(item)
+
+    with ThreadPoolExecutor(max_workers=len(items)) as pool:
+        return list(pool.map(one, items))
+
+
+def concurrent(t: Trial):
+    t.need("ollama")
+    p = t.project("Skyline joint changes")
+    topic = "Skyline release lane"
+    t.x.update(topic=topic, decoy=plant_decoy(p))
+    rows = []
+    for i in range(3):
+        a = p.agent("Planner" + str(i), t.model, role="release planner")
+        rows.append(
+            {"agent": a, "session": p.session(a, "Independent review " + str(i)), "id": marker()}
+        )
+    t.x["workers"] = rows
+
+    def submit(row):
+        text = f"The exact Skyline release lane is {row['id']}."
+        return p.queue(
+            row["session"],
+            f'Use remember exactly once with key "{topic}", kind "proposal", category "decision", text "{text}". Do not repeat even if your proposal conflicts with another. Once you have the result report the returned status.',
+        )
+
+    queued = simultaneous(rows, submit)
+    t.x["queued"] = queued
+    for idx, row in enumerate(queued):
+        trace = t.capture(f"worker{idx}", p, t.client.wait(p, row["id"]))
+        t.proposal_from(f"worker{idx}", p, trace)
+    versions = p.call("/memory/" + t.x["worker0_proposal"]["claim"]["id"])
+    t.x["proposals"] = versions
+    require(
+        len(versions) == 3 and sum(v["state"] == "active" for v in versions) == 1,
+        "three proposals were not preserved",
+    )
+    winner = next(v for v in versions if v["state"] == "active")
+    conflicts = [v for v in versions if v["state"] == "conflict"]
+    dup = p.remember(
+        topic,
+        winner["text"],
+        kind=winner["kind"],
+        category=winner["category"],
+        reason="independent confirmation",
+    )
+    reason = "Joint review selected the second proposal " + marker()
+    selection = conflicts[0]
+    resolved = p.remember(
+        topic,
+        selection["text"],
+        kind="decision",
+        expected_id=winner["id"],
+        source_id=selection["id"],
+        resolve_id=selection["id"],
+        reason=reason,
+    )
+    for other in conflicts[1:]:
+        p.call("/memory/" + other["id"] + "/revoke", {"reason": "not selected in review"})
+    t.x.update(
+        duplicate=dup, reason=reason, resolved=resolved, after_review=p.call("/memory/" + winner["id"])
+    )
+    # Independent revision race on one confirmed baseline. Losing writes remain addressable.
+    revisions = [marker() for _ in range(10)]
+
+    def compare_and_swap(value):
+        return p.remember(
+            topic,
+            "Candidate lane " + value,
+            expected_id=resolved["id"],
+            source_id=resolved["id"],
+            reason="approved revision " + value,
+        )
+
+    attempts = simultaneous(revisions, compare_and_swap)
+    t.x.update(revisions=revisions, attempts=attempts, after_cas=p.call("/memory/" + winner["id"]))
+    # Separate workspace. Nothing is written until both real agent drafts wait for a decision.
+    files = t.project("Skyline reviewed files")
+    filename = "lane-" + marker() + ".txt"
+    editors = []
+    for idx in [1, 2]:
+        a = files.agent("Editor" + str(idx), t.model, access="review", role="developer")
+        editors.append({"session": files.session(a, "Write proposal " + str(idx)), "id": marker()})
+    t.x.update(filename=filename, editors=editors)
+
+    def draft(row):
+        request = (
+            f'Use the write tool once to create the new file "{filename}" with exact text "{row["id"]}". '
+            "The file does not exist yet. If writing fails do not retry. After the result reply with a short status sentence. No other tools."
+        )
+        return files.queue(row["session"], request)
+
+    drafts = simultaneous(editors, draft)
+    waiting = [t.client.wait(files, row["id"], until={"waiting"}) for row in drafts]
+    t.x["pending"] = waiting
+    t.x["pre_approval_files"] = [e.name for e in files.workspace.iterdir()]
+    require(all(r["state"] == "waiting" for r in waiting), "both proposals must await human review")
+
+    def approve(trace):
+        return files.call("/approvals/" + trace["approvals"][0]["id"], {"approve": True})
+
+    decisions = simultaneous(waiting, approve)
+    t.x["decisions"] = decisions
+    for idx, row in enumerate(drafts):
+        result = t.client.wait(files, row["id"], until={"waiting"})
+        if result["state"] == "waiting":
+            # Refuse any repeated proposal. It counts as an unexpected operation.
+            files.call("/approvals/" + result["approvals"][-1]["id"], {"approve": False})
+            result = t.client.wait(files, row["id"], until={"waiting"})
+        t.capture(f"file{idx}", files, result)
+    file = (files.workspace / filename).read_text()
+    t.x.update(file_content=file, file_sha256=sha256(file), file_list=files.call("/files"))
+
+
 CASES: dict[str, Callable[[Trial], None]] = {
     "A": shared,
     "B": cold,
     "C": cross,
     "D": correction,
+    "E": concurrent,
     "F": isolation,
     "G": historical,
 }

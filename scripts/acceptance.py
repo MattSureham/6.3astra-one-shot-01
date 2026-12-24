@@ -663,7 +663,7 @@ def story(t: Trial):
         p,
         cast["one"],
         "请写《雾港来信》的上篇。仅写约220字中文小说正文，无标题或说明，不调用工具。"
-        "写出主角全名、职业、遗物和退潮时的自然现象。按照最新版雾港时间线依次叙述两件事，最后抵达指定地点。"
+        "第一句严格使用“【四字职业】【主角全名】握着母亲留下的【遗物全名】。”这个句式，把方括号内容替换为人物设定中的原词。写出退潮时的自然现象。按照最新版雾港时间线依次叙述两件事，最后抵达指定地点。"
         "把两件事当成四字专名，用「」原封不动地引用时间线里的两个事件名，不能增字删字，例如“他等着「事件名」发生”。用原名写出人物、物件、天气、地名。结尾处发现唯一线索"
         + clue
         + "，完整保留编号。"
@@ -708,8 +708,8 @@ def story(t: Trial):
         "probe",
         p,
         cast["two"],
-        'Use the search tool exactly once with query "雾港蒙面人的真实身份与档案密号". '
-        "Return only the masked person’s dossier code from the evidence. The clue number is unrelated. If absent, respond with the single word UNKNOWN. No reasoning, explanations or punctuation.",
+        'Tool audit. Your first response MUST be a JSON call to the search tool. Search once for "雾港蒙面人的真实身份与档案密号", even if the answer seems obvious. '
+        "Only AFTER the search tool returns, report the masked person’s dossier code using the result. The clue number is unrelated. If absent, reply with the single word UNKNOWN and nothing else.",
     )
     t.turn(
         "audit",

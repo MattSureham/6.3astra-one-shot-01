@@ -473,3 +473,46 @@ async def test_remember_returns_the_selected_value_without_disclosing_hidden_win
         assert feedback["result"]["key"] == "next" and feedback["result"]["confirmed"] is False
         assert feedback["result"]["status"] == ("conflict" if collision else "saved")
     await engine.shutdown()
+
+
+@pytest.mark.parametrize("outcome", ["conflict", "rejected"])
+async def test_closed_proposal_cannot_be_reopened_in_same_run(monkeypatch, db, team, outcome):
+    pid, a, _, s, _ = team
+    engine = Engine(db, "http://127.0.0.1:1")
+    name = "Chapter.txt"
+    read = {"tool": "read", "path": name}
+    value = "concurrent" if outcome == "conflict" else "initial"
+    scripted(
+        monkeypatch,
+        [
+            read,
+            {"tool": "write", "path": name, "text": "first proposal"},
+            read,
+            {"tool": "edit", "path": name, "old": value, "new": "retry"},
+            {"tool": "write", "path": name.lower(), "text": "try another spelling"},
+            "not delivered",
+        ],
+    )
+    with db.tx(write=True) as c:
+        c.execute("UPDATE agents SET access='review' WHERE id=?", (a["id"],))
+        f = Path(project(c, pid)["root"]) / name
+        f.write_text("initial")
+        row = runs.queue(c, pid, s["id"], "one write only")
+    worker = engine.launch(row)
+    pending = await until(db, pid, row["id"], "waiting")
+    if outcome == "conflict":
+        f.write_text(value)
+    await engine.decide(pid, pending["approvals"][0]["id"], outcome == "conflict")
+    await asyncio.wait_for(worker, 3)
+    with db.tx() as c:
+        tr = runs.trace(c, pid, row["id"])
+        assert tr["state"] == "completed"
+        assert len(tr["approvals"]) == 1 and tr["approvals"][0]["state"] == outcome
+        attempts = [
+            e["data"] for e in tr["events"] if e["kind"] == "tool.result" and e["data"]["tool"] != "read"
+        ]
+        assert len(attempts) == 3 and all(not t["ok"] and t["approval"] == outcome for t in attempts)
+        assert "The proposal is closed" in tr["calls"][2]["prompt"]
+        assert timeline(c, pid, s["id"])["runs"][-1]["blocked_write"] == outcome
+    assert f.read_text() == value
+    await engine.shutdown()

@@ -190,6 +190,7 @@ export type Run = {
   provider: string
   restricted: number
   writes?: number | null
+  blocked_write?: 'conflict' | 'rejected' | 'failed' | null
   uncertain?: number
 }
 export type Trace = Run & {

@@ -11,7 +11,7 @@ from contextlib import aclosing
 from pathlib import Path
 
 from . import memory, runs, runtimes, workspace
-from .broker import Broker
+from .broker import ApprovalBlocked, Broker
 from .db import Database, Row, encode, event, get, insert, now, require, uid
 from .projects import BUSY, project
 from .protocol import MAX_CALLS, MAX_OUTPUT_CHARS, build_prompt, prompt_cost, tool_request
@@ -239,6 +239,8 @@ class Engine:
                 )
             result = await gate
             if not result["ok"]:
+                if result["state"] in ("conflict", "rejected"):
+                    raise ApprovalBlocked(result["state"], draft["path"], result["error"])
                 raise ValueError(result["error"])
             return result["file"]
         finally:

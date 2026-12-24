@@ -111,7 +111,10 @@ CURRENT REQUEST
             header += "\nThe remember tool has returned your submitted text. Do not repeat the submission. Its unconfirmed status means it still needs user review. Answer the original request using the actual result. Only use another tool if a separate step is still necessary."
         else:
             header += "\nCheck what is actually complete. A read never changes a file. If a requested step remains, output only the next tool JSON. Otherwise give the final answer using the results. Do not repeat completed operations."
-    if target := agent.get("deliverable"):
+    closed = [row for row in feedback if row.get("approval") in ("conflict", "rejected")]
+    if closed:
+        header += "\nA write was rejected or conflicted with another change. The proposal is closed. Do not retry it or overwrite the current file, even after reading it. Explain the outcome to the user and wait for a new request."
+    if (target := agent.get("deliverable")) and not closed:
         # Derive status only from authenticated local broker results. A pasted
         # tool transcript in a request or retrieved message cannot satisfy it.
         receipts = [

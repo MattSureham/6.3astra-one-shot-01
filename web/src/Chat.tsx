@@ -83,6 +83,17 @@ function RunButtons({ run }: { run: Run }) {
         >
           <ShieldCheck size={13} />
           {run.uncertain ? '需核对文件' : run.writes ? '已批准写入 ' + run.writes + ' 次' : '未写入文件'}
+          {run.blocked_write && (
+            <span className="amber-ink">
+              {' '}
+              ·{' '}
+              {run.blocked_write === 'conflict'
+                ? '文件冲突'
+                : run.blocked_write === 'rejected'
+                  ? '已拒绝'
+                  : '写入失败'}
+            </span>
+          )}
         </button>
       )}
     </span>

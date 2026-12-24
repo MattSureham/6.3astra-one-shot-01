@@ -255,6 +255,8 @@ def timeline(c: Conn, pid: str, sid: str, before: int | None = None, limit: int 
           CASE WHEN json_extract(config,'$.access')='review' THEN
             (SELECT count(*) FROM approvals ap WHERE ap.run_id=runs.id AND ap.state='approved')
           END AS writes,
+          (SELECT state FROM approvals ap WHERE ap.run_id=runs.id AND state IN ('conflict','rejected','failed')
+           ORDER BY resolved_at DESC LIMIT 1) blocked_write,
           EXISTS(SELECT 1 FROM approvals ap WHERE ap.run_id=runs.id AND ap.state='uncertain') uncertain
           FROM runs WHERE project_id=? AND id IN ({marks})
           ORDER BY created_at""",

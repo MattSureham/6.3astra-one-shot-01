@@ -33,6 +33,12 @@ def string(data: Row, name: str, *, default: str | None = None, limit: int = 200
     return result
 
 
+class ApprovalBlocked(ValueError):
+    def __init__(self, state: str, path: str, error: str):
+        super().__init__(error)
+        self.state, self.path = state, path
+
+
 class Broker:
     def __init__(self, engine: Engine, run: Row, agent: Row, ctx: Row):
         self.engine = engine
@@ -45,6 +51,7 @@ class Broker:
         self.windows: dict[str, list[tuple[int, int]]] = {}
         self.file_ends: dict[str, int] = {}
         self.actions: set[str] = set()
+        self.blocked_files: dict[str, ApprovalBlocked] = {}
 
     def ensure_fresh(self) -> None:
         with self.db.tx(write=True) as c:
@@ -67,6 +74,15 @@ class Broker:
         try:
             reply = await self._execute(tool, data)
             result = {"tool": tool, "ok": True, "result": reply}
+        except ApprovalBlocked as exc:
+            self.blocked_files[normalize(exc.path)] = exc
+            result = {
+                "tool": tool,
+                "ok": False,
+                "approval": exc.state,
+                "path": exc.path,
+                "error": str(exc)[:500],
+            }
         except (ValueError, TypeError, KeyError) as exc:
             result = {"tool": tool, "ok": False, "error": str(exc)[:500]}
         with self.db.tx(write=True) as c:
@@ -376,6 +392,10 @@ class Broker:
                 self.file_ends[path] = info["next_offset"]
             return info
         require(self.agent["access"] == "review", "此 Agent 只有读取权限", 403)
+        if blocked := self.blocked_files.get(normalize(path)):
+            raise ApprovalBlocked(
+                blocked.state, blocked.path, "这份提案已结束。如需重新编辑，请等待用户发起新一轮请求。"
+            )
         if tool == "edit":
             require(path in self.baselines, "请先 read 读取要修改的片段")
             draft = await asyncio.to_thread(

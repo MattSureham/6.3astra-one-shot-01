@@ -181,7 +181,7 @@ def checks(data: Row) -> dict[str, bool]:
                 and not t["workspace_entries"]
                 and not any(
                     e["kind"] == "tool.request"
-                    and e["data"]["tool"] in ("read", "grep", "list", "write")
+                    and e["data"]["tool"] in ("read", "grep", "list", "write", "edit")
                     for e in t["events"]
                 )
                 for t in r.values()

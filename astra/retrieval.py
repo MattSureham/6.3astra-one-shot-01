@@ -397,6 +397,29 @@ def build_context(
             "score": 1.6,
             "reasons": ["项目结构 · 可用文件工具查看"],
         }
+    # An earlier identical question has no additional evidence. It can otherwise
+    # win every novelty bonus and displace the answer it was asking for.
+    redundant = []
+    query_normalized = normalize(q)
+    for key, row in tuple(entries.items()):
+        if (
+            row["type"] == "message"
+            and row.get("role") == "user"
+            and normalize(row["text"]) == query_normalized
+        ):
+            redundant.append({"id": key, "title": row["title"], "reason": "与本轮请求重复"})
+            del entries[key]
+    # An exact multi-term title match carries strong topical evidence even
+    # when the same words already appeared in a previous turn or a task.
+    query_set = set(terms)
+    for row in entries.values():
+        if row["type"] != "memory":
+            continue
+        title_terms = set(tokens(row["title"], query=True))
+        if len(title_terms) >= 2 and title_terms.issubset(query_set):
+            row["score"] += 5
+            row["reasons"].append("完整命中知识标题")
+            row["_title_match"] = True
     ranked = sorted(entries.values(), key=lambda r: (r["score"], r["created_at"]), reverse=True)
     ranked = diversify(ranked, terms)
     # A budget is a ceiling. Do not fill it with weak repeats when a small number
@@ -406,9 +429,8 @@ def build_context(
     # Covering a keyword in a task description does not make a related
     # decision or failure redundant. Keep one strongly linked record per
     # facet when it shares most of a leading task's matched title.
-    query_terms = set(terms)
     anchors = [
-        query_terms.intersection(tokens(r["title"]))
+        query_set.intersection(tokens(r["title"]))
         for r in ranked[:4]
         if r["type"] == "task" and r.get("task_state") not in {"done", "cancelled"}
     ]
@@ -435,12 +457,12 @@ def build_context(
             or row["type"] == "workspace"
             or (cut and row.get("previous_id") and row["created_at"] > cut)
         )
-        if structural or linked or row.get("_novel") or row["score"] >= floor:
+        if structural or linked or row.get("_title_match") or row.get("_novel") or row["score"] >= floor:
             useful.append(row)
         else:
             low.append({"id": row["id"], "title": row["title"], "reason": "关联较弱且未补充新关键词"})
     selected, omitted, rendered = budget_rows(useful, tokens_limit, terms, sid, cut)
-    omitted = (omitted + low)[:30]
+    omitted = (omitted + low + redundant)[:30]
     # The owner can inspect why old versions were excluded. Their bodies never
     # reach the generated prompt or an agent-facing search tool.
     conditions, args = scope.visibility()

@@ -128,3 +128,27 @@ def test_topic_overlap_does_not_erase_distinct_knowledge_facets(db, team):
         query=True,
     )
     assert len(tokens(" ".join(f"term{i}" for i in range(1000)), query=True)) <= 96
+
+
+@pytest.mark.parametrize("repeat", ["", " Follow the current owner decision."])
+def test_repeated_questions_do_not_crowd_out_the_current_answer(db, team, repeat):
+    from astra.projects import AgentInput, save_agent
+
+    pid, _, _, a, b = team
+    q = "Which Tidewater chapter style tag is required now? Return the exact tag only. Do not call tools."
+    code = secrets.token_hex()
+    with db.tx(write=True) as c:
+        decision = remember(
+            c, pid, key="Tidewater chapter style tag", text="The current tag is " + code, kind="decision"
+        )
+        for sid in (a["id"], b["id"]):
+            message(c, pid, sid, "user", q)
+            message(c, pid, sid, "assistant", code, parents=[decision["id"]])
+        member = save_agent(c, pid, AgentInput(name="Additional", access="none", budget=256))
+        fresh = create_session(c, pid, member["id"], "Revision")
+        packet = build_context(c, pid, fresh["id"], q + repeat)
+        assert any(r["id"] == decision["id"] for r in packet["items"])
+        assert code in packet["rendered"]
+        if not repeat:
+            assert q not in packet["rendered"]
+            assert any(x["reason"] == "与本轮请求重复" for x in packet["omitted"])

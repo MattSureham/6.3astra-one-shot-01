@@ -162,8 +162,19 @@ def search(
         args.extend([q, q])
     pool = max(80, min(600, limit * 4)) + offset if terms else limit + offset
     sql += " WHERE " + " AND ".join(conditions)
-    rows = c.execute(sql + " ORDER BY " + order + " LIMIT ?", (*args, pool)).fetchall()
-    if terms and not item_type:
+    # Manual browsing is an exhaustive ordered view. Reranking a growing
+    # candidate window on page N could duplicate or omit page N-1 results.
+    # Let SQLite page a deterministic FTS order, bounding large payloads in Python.
+    owner_page = scope.actor is None and compact
+    if owner_page:
+        if terms:
+            order += ", i.seq DESC"
+        rows = c.execute(
+            sql + " ORDER BY " + order + " LIMIT ? OFFSET ?", (*args, limit, offset)
+        ).fetchall()
+    else:
+        rows = c.execute(sql + " ORDER BY " + order + " LIMIT ?", (*args, pool)).fetchall()
+    if terms and not item_type and not owner_page:
         # Ensure rare high-authority records compete even for very common keywords.
         # Limit both subqueries independently to keep noise from one source bounded.
         for kind in ("memory", "task"):
@@ -189,12 +200,15 @@ def search(
                 continue
         signal = 0.0
         if terms:
-            signal += min(6, math.log1p(-row["lexical"])) + 1.5 / (1 + pos / 9)
+            rank = offset + pos if owner_page else pos
+            signal += min(6, math.log1p(-row["lexical"])) + 1.5 / (1 + rank / 9)
         obj = _result(row, terms, signal, [])
         if compact:
             obj["text"] = _excerpt(obj["text"], terms)
         result[row["id"]] = obj
     hits = list(result.values())
+    if owner_page:
+        return hits
     if terms:
         hits.sort(key=lambda x: (x["score"], x["seq"]), reverse=True)
     return hits[offset : offset + limit]

@@ -398,7 +398,7 @@ def create_app(
         after: str | None = None,
         before: str | None = None,
         include_history: bool = False,
-        offset: int = Query(0, ge=0, le=5000),
+        offset: int = Query(0, ge=0, le=2**31 - 1),
         limit: int = Query(50, ge=1, le=200),
     ):
         with db.tx(write=True) as c:

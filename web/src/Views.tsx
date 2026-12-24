@@ -72,7 +72,7 @@ export function MemoryPage() {
   const q = useDebounced(query)
   const size = 40
   const { value, error } = useRemote<Memory[]>(
-    url + '/memory' + params({ state: filter, offset, limit: size, q }),
+    url + '/memory' + params({ state: filter, offset, limit: size + 1, q }),
     tick,
   )
   const count = state.counts
@@ -152,7 +152,7 @@ export function MemoryPage() {
           </Empty>
         ) : (
           <div className="memory-list">
-            {value.map((x) => (
+            {value.slice(0, size).map((x) => (
               <article className="memory-row" key={x.id}>
                 <button className="memory-body" onClick={() => open({ type: 'versions', id: x.id })}>
                   <span className="row">
@@ -189,7 +189,13 @@ export function MemoryPage() {
             ))}
           </div>
         )}
-        <Pager count={value?.length || 0} size={size} offset={offset} set={page} />
+        <Pager
+          count={value?.length || 0}
+          hasNext={(value?.length || 0) > size}
+          size={size}
+          offset={offset}
+          set={page}
+        />
       </div>
     </div>
   )
@@ -402,7 +408,7 @@ export function SearchPage() {
         before,
         include_history,
         offset,
-        limit: size,
+        limit: size + 1,
       }),
     tick,
   )
@@ -509,7 +515,7 @@ export function SearchPage() {
         <div className="list-label">
           {q ? '按相关性排序' : '最近记录'}
           <span className="grow" />
-          {value?.length || 0} 条
+          本页 {Math.min(value?.length || 0, size)} 条
         </div>
         {!value ? (
           <Loading error={error} />
@@ -518,7 +524,7 @@ export function SearchPage() {
             试着减少关键词，或调整筛选条件。
           </Empty>
         ) : (
-          value.map((r) => {
+          value.slice(0, size).map((r) => {
             const Icon = icon[r.type]
             return (
               <article className="search-row" key={r.id}>
@@ -552,7 +558,13 @@ export function SearchPage() {
             )
           })
         )}
-        <Pager count={value?.length || 0} size={size} offset={offset} set={page} />
+        <Pager
+          count={value?.length || 0}
+          hasNext={(value?.length || 0) > size}
+          size={size}
+          offset={offset}
+          set={page}
+        />
       </div>
     </div>
   )

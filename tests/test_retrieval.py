@@ -174,3 +174,21 @@ def test_repeated_questions_do_not_crowd_out_the_current_answer(db, team, repeat
         if not repeat:
             assert q not in packet["rendered"]
             assert any(x["reason"] == "与本轮请求重复" for x in packet["omitted"])
+
+
+def test_manual_pages_include_every_hit_once_even_under_rank_ties(db, team):
+    pid, _, _, s1, _ = team
+    text = "common rank " + secrets.token_hex(3)
+    with db.tx(write=True) as c:
+        ids = [message(c, pid, s1["id"], "user", text)["id"] for _ in range(201)]
+        # A few memory rows share query words and differ in authority.
+        for n in range(6):
+            ids.append(remember(c, pid, key=f"Memo {n}", text=text + str(n))["id"])
+        for query in ("", "common"):
+            collected = []
+            for offset in range(0, len(ids), 17):
+                collected.extend(search(c, Scope(pid), query, offset=offset, limit=17, compact=True))
+            assert len(collected) == len(ids)
+            assert set(row["id"] for row in collected) == set(ids)
+            assert collected == search(c, Scope(pid), query, limit=len(ids) + 1, compact=True)
+            assert search(c, Scope(pid), query, offset=6000, compact=True) == []

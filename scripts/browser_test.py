@@ -355,7 +355,36 @@ def exercise(page: Page, daemon: Service, out: Path, report: Row) -> None:
     close()
     page.goto(nova_link)
     expect(by(".run-buttons").filter(has_text="已批准写入 1 次")).to_be_visible()
+    # A non-pinned owner term has no lexical overlap with its English alias.
+    # Check the stored record and the reason actually shown in the inspector.
+    canonical, alias = "移动端归档集" + secrets.token_hex(2), "Zenith" + secrets.token_hex(3)
+    button("共享上下文").click()
+    button("记录知识").click()
+    label("知识标题").fill(canonical)
+    label("知识性质").select_option("fact")
+    label("分类").select_option("term")
+    label("术语别名").fill(alias)
+    page.get_by_placeholder("记录结论及必要的证据…").fill("指已校验的离线笔记集合。")
+    button("保存记忆").click()
+    expect(by(".right-panel")).to_contain_text(canonical)
+    term = next(m for m in state()["memory"] if m["title"] == canonical)
     button("检查器").click()
+    button("模拟检索").click()
+    label("预览检索词").fill(alias)
+    button("预览结果").click()
+    row = by(".inspector .evidence-row").filter(has_text=canonical)
+    expect(row).to_have_count(1)
+    if row.locator(".evidence-name").get_attribute("aria-expanded") != "true":
+        row.locator(".evidence-name").click()
+    expect(row.locator(".evidence-body")).to_contain_text("术语别名 · " + alias)
+    check(
+        "user-confirmed term located and explained through a project alias",
+        term["metadata"]["aliases"] == [alias] and alias not in term["text"] and not term["pinned"],
+        record=term,
+        reason=row.locator(".reason").inner_text(),
+    )
+    screen("glossary")
+    button("实际注入").click()
     button("项目与运行时设置").click()
     dialog.locator(".setting-line").filter(has_text="外观").click()
     close()

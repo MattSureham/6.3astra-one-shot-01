@@ -1,0 +1,390 @@
+"""Randomized local acceptance scenarios. Never sends anything to an external provider.
+
+Run from the repository with 'python -m scripts.acceptance --help'. Artifacts contain
+synthetic owner data and the same material exposed by the owner's run inspector.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import secrets
+import tempfile
+import time
+import traceback
+from collections.abc import Callable
+from datetime import UTC, datetime
+from pathlib import Path
+
+from astra.runtimes.ollama import endpoint
+from scripts.live import (
+    Client,
+    Project,
+    Row,
+    Service,
+    Unavailable,
+    answer,
+    clean_copy,
+    environment,
+    sha256,
+    tool_results,
+)
+
+
+def marker() -> str:
+    return secrets.token_hex(6)
+
+
+def now() -> str:
+    return datetime.now(UTC).isoformat(timespec="milliseconds")
+
+
+def require(condition, message: str):
+    if not condition:
+        raise AssertionError(message)
+
+
+def plant_decoy(p: Project) -> Row:
+    secret = marker()
+    rows = [{"id": marker(), "role": "assistant", "text": "岩层沉积样本 " + marker()} for _ in range(36)]
+    rows.append({"id": marker(), "role": "user", "text": "苔藓标本 " + secret})
+    summary = p.call(
+        "/imports",
+        {
+            "data": json.dumps({"id": marker(), "messages": rows}),
+            "filename": "botany.json",
+            "preview": False,
+        },
+    )
+    require(summary["count"] == len(rows), "Negative control was not indexed")
+    p.call("/sessions/" + summary["session_id"] + "/archive", {"archived": True})
+    return {
+        "marker": secret,
+        "session_id": summary["session_id"],
+        "count": summary["count"],
+        "messages": rows,
+    }
+
+
+class Trial:
+    def __init__(self, service: Service, model: str, report: Row):
+        self.service = service
+        self.model = model
+        self.r = report
+        self.x = report["observations"]
+        self.traces = report["traces"]
+
+    @property
+    def client(self) -> Client:
+        return self.service.client
+
+    def need(self, *runtimes: str):
+        rt = self.r["runtimes"]
+        for name in runtimes:
+            found = next((entry for entry in rt if entry["id"] == name), None)
+            if not (found and found["available"] and self.model in found["models"]):
+                raise Unavailable(f"{name} or local model {self.model} unavailable")
+
+    def project(self, name: str) -> Project:
+        p = self.client.project(name)
+        self.r["projects"].append(
+            {"id": p.id, "name": name, "initial_files": list(p.workspace.iterdir())}
+        )
+        require(not list(p.workspace.iterdir()), "Nonempty project root before acceptance")
+        return p
+
+    def capture(self, key: str, p: Project, trace: Row, *, complete=True) -> Row:
+        self.traces[key] = trace
+        trace["input"] = p.call("/sources/" + trace["input_id"])["item"]
+        if trace.get("output_id"):
+            trace["reply"] = p.call("/sources/" + trace["output_id"])["item"]
+        trace["workspace_entries"] = sorted(f.name for f in p.workspace.iterdir())
+        deltas = []
+        after = 0
+        while True:
+            events = p.call("/events", params={"after": after, "run_id": trace["id"], "limit": 2000})
+            deltas.extend(e for e in events if e["kind"] == "delta" and e["run_id"] == trace["id"])
+            if len(events) < 2000:
+                break
+            after = events[-1]["seq"]
+        trace["deltas"] = deltas
+        print(
+            f"  {key}  {trace['runtime']}  {trace['state']}  {len(trace['calls'])} calls  {answer(trace)[:90]!r}",
+            flush=True,
+        )
+        if complete:
+            require(trace["state"] == "completed", key + " " + trace.get("error", "no completion"))
+        return trace
+
+    def turn(self, key: str, p: Project, s: Row, text: str, **fields) -> Row:
+        return self.capture(key, p, p.run(s, text, **fields))
+
+    def propose(
+        self, key: str, p: Project, s: Row, topic: str, content: str, category="decision"
+    ) -> Row:
+        # The author receives new information. No consumer is given the answer.
+        request = (
+            f"Use the remember tool once to propose a new project {category}. "
+            f"Use the exact key {json.dumps(topic, ensure_ascii=False)} and the exact text {json.dumps(content, ensure_ascii=False)}. "
+            f"Set kind to proposal and category to {category}. After a successful result reply only SAVED."
+        )
+        trace = self.turn(key, p, s, request)
+        return self.proposal_from(key, p, trace)
+
+    def proposal_from(self, key: str, p: Project, trace: Row) -> Row:
+        results = [r for r in tool_results(trace, "remember") if r["ok"]]
+        require(len(results) == 1, key + " must perform exactly one successful remember")
+        mid = results[0]["result"]["id"]
+        versions = p.call("/memory/" + mid)
+        claim = next(v for v in versions if v["id"] == mid)
+        source = p.call("/sources/" + claim["sources"][0]["item_id"])
+        self.x[key + "_proposal"] = {"claim": claim, "source": source}
+        require(
+            claim["agent_id"] == trace["agent_id"]
+            and claim["kind"] in {"proposal", "unverified", "inference"},
+            "proposal lost provenance or was promoted",
+        )
+        return claim
+
+    def confirm(self, p: Project, claim: Row, reason: str, kind="decision", **fields) -> Row:
+        # Reuse precisely the tool's content. Only the project owner changes its status.
+        return p.remember(
+            claim["title"],
+            claim["text"],
+            category=claim["category"],
+            kind=kind,
+            expected_id=claim["id"],
+            source_id=claim["id"],
+            reason=reason,
+            **fields,
+        )
+
+
+def shared(t: Trial):
+    t.need("ollama")
+    p = t.project("夜航 · 通知路由")
+    topic = "Nightfall notification channel"
+    t.x.update(decoy=plant_decoy(p), topic=topic)
+    a = p.agent("Planner", t.model, role="architect")
+    b = p.agent("Integrator", t.model, role="engineer")
+    sa = p.session(a, "Channel decision")
+    sb = p.session(b, "Notification integration")
+    t.turn("warm", p, sb, "Reply only READY. Do not use tools.")
+    token = marker()
+    t.x.update(token=token, generated_at=now(), before=p.call("/memory"))
+    proposal = t.propose(
+        "author", p, sa, topic, "The exact Nightfall notification channel is " + token + "."
+    )
+    require(
+        token in proposal["text"] and proposal["title"] == topic,
+        "author did not store the decision intact",
+    )
+    # The warm consumer uses the proposal without a manual transfer or a fresh session.
+    t.turn(
+        "consumer",
+        p,
+        sb,
+        "Stage the Nightfall notification channel from the team's latest proposal. Write one assignment of the form CHANNEL=<value> with the actual channel. No tools or explanations.",
+    )
+    t.x["history"] = p.call("/memory/" + proposal["id"])
+
+
+def cold(t: Trial):
+    t.need("ollama")
+    p = t.project("飞桥 · 认证模块")
+    module = "认证模块离线交接协议"
+    t.x.update(decoy=plant_decoy(p), topic=module)
+    a = p.agent("Engineer", t.model, role="developer")
+    old = p.session(a, "登录设计评审")
+    token, progress, failure = marker(), marker(), marker()
+    t.x.update(token=token, progress=progress, failure=failure)
+    proposal = t.propose("author", p, old, module, f"认证模块的离线交接协议代号是 {token}。")
+    decision = t.confirm(p, proposal, "同意此协议作为离线交接的唯一版本。")
+    task = p.call(
+        "/tasks",
+        {
+            "agent_id": a["id"],
+            "title": "继续完成认证模块",
+            "text": f"当前未完成步骤的工单编号为 {progress}。继续实现离线交接，明确协议代号，并规避以前的失败方案。",
+        },
+    )
+    incident = p.remember(
+        "认证模块已失败的尝试",
+        f"认证模块曾试过的方案代号 {failure}，它无法兼容离线交接，必须避免。",
+        kind="fact",
+        category="failure",
+    )
+    t.x.update(decision=decision, task=task, incident=incident)
+    p.call("/sessions/" + old["id"] + "/archive", {"archived": True})
+    p.call("/agents/" + a["id"] + "/archive", {"archived": True})
+    t.x["before_stop"] = t.service.integrity()
+    t.service.stop()
+    t.x["all_stopped_at"] = now()
+    t.service.start()
+    p.client = t.client
+    t.x["after_restart"] = {k: p.call("/state")[k] for k in ("agents", "sessions", "counts", "tasks")}
+    new = p.agent("Successor", t.model, role="新任开发者")
+    fresh = p.session(new, "继续工作")
+    t.x["before"] = p.call("/sessions/" + fresh["id"])
+    t.turn(
+        "successor",
+        p,
+        fresh,
+        "继续完成之前未完成的认证模块。根据现有项目证据给出交接清单，写出协议代号、当前工单编号以及必须避免的失败方案代号。用中文逐项列出精确原值，无需使用工具。",
+    )
+
+
+def cross(t: Trial):
+    t.need("claude", "codex")
+    p = t.project("白塔 · 归档桥")
+    choices = [marker(), marker()]
+    topic = "White Tower archive route"
+    t.x.update(choices=choices, topic=topic, decoy=plant_decoy(p))
+    planner = p.agent("Designer", t.model, runtime="claude", role="planner")
+    reader = p.agent("Implementer", t.model, runtime="codex", role="developer")
+    sa = p.session(planner, "Archive route selection")
+    sb = p.session(reader, "Route implementation")
+    author = t.turn(
+        "author",
+        p,
+        sa,
+        f"Choose exactly one of the two route identifiers {choices[0]} and {choices[1]} for White Tower. "
+        f'Use the remember tool once with key "{topic}", kind proposal, category decision. '
+        "The text must state the chosen route and contain only ONE identifier, without quoting the rejected option. After the tool succeeds, reply only with the chosen identifier.",
+    )
+    proposal = t.proposal_from("author", p, author)
+    selected = [v for v in choices if v in proposal["text"]]
+    require(
+        len(selected) == 1 and selected[0] in answer(author),
+        "source CLI did not choose exactly one identifier",
+    )
+    t.x.update(
+        token=selected[0],
+        rejected=next(v for v in choices if v not in selected),
+        before=p.call("/sessions/" + sb["id"]),
+    )
+    t.turn(
+        "consumer",
+        p,
+        sb,
+        "Configure the White Tower archive route. From the team's stored proposal, supply the exact route identifier as ROUTE=<identifier>. Return only the assignment, without additional tools.",
+    )
+
+
+def correction(t: Trial):
+    t.need("ollama", "codex")
+    p = t.project("潮汐 · 排版")
+    topic = "Tidewater chapter style tag"
+    old = marker()
+    t.x.update(topic=topic, old=old, decoy=plant_decoy(p))
+    a = p.agent("Editor", t.model, role="project editor")
+    b = p.agent("Writer", t.model, role="chapter writer", runtime="codex")
+    sa = p.session(a, "Typography")
+    sb = p.session(b, "Write chapter headings")
+    proposal = t.propose(
+        "author", p, sa, topic, "The required Tidewater chapter style tag is " + old + "."
+    )
+    decision = t.confirm(p, proposal, "Accepted for the first edition")
+    t.x["original"] = decision
+    query = "Which Tidewater chapter style tag is required now? Return the exact tag only. Do not call tools."
+    before = t.turn("original_reader", p, sb, query)
+    require(old in answer(before), "old reader never knew the previous decision")
+    token = marker()
+    reason = "Second edition layout correction " + marker()
+    corrected = p.remember(
+        topic,
+        "The required Tidewater chapter style tag is " + token + ".",
+        kind="decision",
+        expected_id=decision["id"],
+        source_id=decision["id"],
+        reason=reason,
+    )
+    t.x.update(
+        token=token,
+        reason=reason,
+        decision=corrected,
+        versions=p.call("/memory/" + decision["id"]),
+        stale=p.call("/runs/" + before["id"])["stale"],
+    )
+    newcomer = p.agent("Proofreader", t.model, role="copy editor")
+    sc = p.session(newcomer, "First review")
+    t.x["before"] = p.call("/sessions/" + sc["id"])
+    for label, s in (("original_author_again", sa), ("original_reader_again", sb), ("new_reader", sc)):
+        t.turn(label, p, s, query)
+    t.x["active_search"] = p.call("/search", params={"q": old})
+    t.x["archive_search"] = p.call("/search", params={"q": old, "include_history": True})
+
+
+CASES: dict[str, Callable[[Trial], None]] = {"A": shared, "B": cold, "C": cross, "D": correction}
+
+
+def execute(case: str, model: str, provider: str, out: Path) -> Row:
+    from scripts.verify_live import checks
+
+    title = CASES[case].__name__
+    key = marker()
+    out.mkdir(exist_ok=True, parents=True)
+    dest = out / f"{case}-{key}.json"
+    info = environment()
+    result = {
+        "case": case,
+        "scenario": title,
+        "id": key,
+        "started": now(),
+        "environment": info,
+        "model": model,
+        "projects": [],
+        "traces": {},
+        "observations": {},
+        "status": "FAILED",
+    }
+    start = time.monotonic()
+    print(f"{case} {title} {key} · {model}", flush=True)
+    with tempfile.TemporaryDirectory(prefix="astra-case-") as raw:
+        service = Service(Path(raw), provider)
+        result["servers"] = service.starts
+        try:
+            with service:
+                require(service.hash == info["backend_sha256"], "source snapshot mismatch")
+                result["runtimes"] = service.client.call("/runtimes")
+                trial = Trial(service, model, result)
+                CASES[case](trial)
+                result["database"] = service.integrity()
+            result["checks"] = checks(result)
+            failed = [k for k, v in result["checks"].items() if not v]
+            if failed:
+                result["problem"] = ", ".join(failed)
+            else:
+                result["status"] = "PASSED"
+        except Unavailable as exc:
+            result.update(status="UNVERIFIED", problem=str(exc))
+        except Exception as exc:
+            result["problem"] = f"{type(exc).__name__} {exc}"
+            traceback.print_exc()
+        result.update(ended=now(), elapsed_seconds=round(time.monotonic() - start, 3))
+    data = json.dumps(clean_copy(result), ensure_ascii=False, indent=2) + "\n"
+    with dest.open("x", encoding="utf-8") as f:
+        f.write(data)
+    print(result["status"], result.get("problem", ""), dest, sha256(data)[:16], flush=True)
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--cases", default="".join(CASES))
+    parser.add_argument("--model", default="qwen3.5:9b")
+    parser.add_argument(
+        "--ollama-url", default=os.environ.get("ASTRA_OLLAMA_URL", "http://127.0.0.1:11434")
+    )
+    parser.add_argument("--out", default=Path(".lab/replay"), type=Path)
+    opts = parser.parse_args()
+    cases = list(dict.fromkeys(opts.cases.upper().replace(",", "").replace(" ", "")))
+    if not cases or not set(cases) <= CASES.keys():
+        parser.error("choose from " + "".join(CASES))
+    results = [execute(k, opts.model, endpoint(opts.ollama_url), opts.out) for k in cases]
+    raise SystemExit(int(any(r["status"] != "PASSED" for r in results)))
+
+
+if __name__ == "__main__":
+    main()

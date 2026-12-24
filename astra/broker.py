@@ -9,13 +9,12 @@ from typing import TYPE_CHECKING
 from . import memory, runs, tasks, workspace
 from .db import Conn, Row, encode, event, get, require
 from .items import (
-    FILE_GRANT,
     derived_from_request,
     digest,
     link,
-    needs_identity,
     normalize,
     require_file_access,
+    source_requirements,
 )
 from .projects import message, project
 from .protocol import MAX_TOOL_CHARS, read_window
@@ -178,10 +177,11 @@ class Broker:
             return {"evidence": content, "count": len(items)}
 
     def _record(self, c: Conn, query: str, items: list[Row], budget: int):
-        if any(FILE_GRANT in r["audience"] for r in items):
+        workspace_used, restricted = source_requirements(c, self.pid, [r["id"] for r in items])
+        if workspace_used:
             self.ctx["workspace_used"] = True
             runs.mark_workspace(c, self.run)
-        if any(needs_identity(r["audience"]) for r in items):
+        if restricted:
             self.ctx["restricted"] = True
             runs.restrict_run(c, self.run)
         self.parents.extend(r["id"] for r in items if r["id"] not in self.parents)
@@ -307,9 +307,13 @@ class Broker:
                         "state": work["state"],
                         "result": "结果受限，待用户查看",
                     }
-                if FILE_GRANT in json.loads(output["audience"]):
+                workspace_used, restricted = source_requirements(c, self.pid, [output["id"]])
+                if workspace_used:
                     self.ctx["workspace_used"] = True
                     runs.mark_workspace(c, self.run)
+                if restricted:
+                    self.ctx["restricted"] = True
+                    runs.restrict_run(c, self.run)
                 self.parents.append(output["id"])
                 self._persist(c)
                 return {

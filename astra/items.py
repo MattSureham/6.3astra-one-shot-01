@@ -66,6 +66,28 @@ def needs_identity(grants: list[str]) -> bool:
     return bool(grants) and FILE_GRANT not in grants
 
 
+def source_requirements(c: Conn, project: str, ids: list[str]) -> tuple[bool, bool]:
+    """Return workspace and identity requirements, including inherited rules.
+
+    Do not infer these flags solely from snippets. A task may be the current
+    request and need no extra snippet, or combine file and role restrictions.
+    """
+    if not ids:
+        return False, False
+    rows = c.execute(
+        """WITH inputs AS (
+        SELECT id,audience FROM items WHERE project_id=? AND id IN (SELECT value FROM json_each(?))
+        )
+        SELECT audience AS labels FROM inputs WHERE audience<>'[]'
+        UNION SELECT labels FROM inherited_rules WHERE item_id IN (SELECT id FROM inputs)""",
+        (project, encode(ids)),
+    )
+    grants = [json.loads(r["labels"]) for r in rows]
+    return any(FILE_GRANT in labels for labels in grants), any(
+        needs_identity(labels) for labels in grants
+    )
+
+
 def require_file_access(c: Conn, item_id: str) -> None:
     """A turn may have both an identity restriction and a file grant."""
     c.execute(

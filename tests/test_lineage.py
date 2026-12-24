@@ -223,3 +223,58 @@ async def test_workspace_read_governs_agent_proposal_and_send(db, team):
         assert not search(c, Scope(pid, no_files), value)
         assert search(c, Scope(pid, a), value)
         assert memory.memory(c, pid, claim["result"]["id"])["audience"] == ["workspace:read"]
+
+
+@pytest.mark.parametrize("private", [True, False])
+def test_work_request_charged_once_while_grants_and_dependencies_remain(db, team, private):
+    from astra.protocol import build_prompt
+
+    pid, a, _, s, _ = team
+    payload = secrets.token_hex(22)
+    with db.tx(write=True) as c:
+        job = tasks.create_task(
+            c,
+            pid,
+            title="Check",
+            text=payload,
+            agent_id=a["id"],
+            session_id=s["id"],
+            private=private,
+            file_scope=True,
+        )
+        row = runs.queue(c, pid, s["id"], "", task_id=job["id"])
+        _, agent, ctx, text, _ = runs.start(c, pid, row["id"])
+        assert build_prompt(agent, ctx, text, []).count(payload) == 1
+        assert job["id"] in ctx["dependencies"]
+        assert not any(r["id"] == job["id"] for r in ctx["items"])
+        assert any(r["id"] == job["id"] and "全文" in r["reason"] for r in ctx["omitted"])
+        assert ctx["workspace_used"] and ctx["restricted"] is private
+        # When a retry supplies different instructions, include the task if it fits.
+        different = build_context(c, pid, s["id"], "Try another approach", task_id=job["id"])
+        assert payload in different["rendered"]
+        assert different["workspace_used"] and different["restricted"] is private
+
+
+def test_indirect_visibility_also_limits_tool_use_and_continuation(db, team):
+    from astra.items import FILE_GRANT, source_requirements
+
+    pid, a, _, s, _ = team
+    with db.tx(write=True) as c:
+        upstream = memory.remember(
+            c, pid, key="source", text=secrets.token_hex(), audience=["role:" + a["role"]]
+        )
+        job = tasks.create_task(
+            c,
+            pid,
+            title="Reuse private material",
+            agent_id=a["id"],
+            session_id=s["id"],
+            parents=[upstream["id"]],
+            file_scope=True,
+        )
+        assert job["audience"] == [FILE_GRANT]
+        assert source_requirements(c, pid, [job["id"]]) == (True, True)
+        assert build_context(c, pid, s["id"], job["title"], task_id=job["id"])["restricted"]
+        c.execute("UPDATE agents SET role='outsider' WHERE id=?", (a["id"],))
+        with pytest.raises(DomainError):
+            build_context(c, pid, s["id"], "revisit task", task_id=job["id"])

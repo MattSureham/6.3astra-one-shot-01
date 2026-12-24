@@ -8,7 +8,7 @@ from dataclasses import dataclass
 
 from . import glossary
 from .db import Conn, Row, encode, get, now, require
-from .items import FILE_GRANT, decode_item, needs_identity, normalize, tokens, visible_to
+from .items import FILE_GRANT, decode_item, normalize, source_requirements, tokens, visible_to
 from .memory import timestamp
 from .projects import project
 
@@ -422,14 +422,17 @@ def build_context(
     p = project(c, pid)
     session = get(c, "sessions", pid, sid)
     actor = get(c, "agents", pid, session["agent_id"])
-    task_restricted = False
+    scope = Scope(pid, actor, task_id)
+    task_request = None
     if task_id:
         task = get(c, "items", pid, task_id)
-        task_restricted = task["audience"] not in ("[]", encode([FILE_GRANT]))
         require(
             task["type"] == "task" and task["agent_id"] == actor["id"], "任务未指派给当前 Agent", 403
         )
-    scope = Scope(pid, actor, task_id)
+        require(can_access(c, scope, [task_id]), "此任务不可访问或引用的来源已失效", 403)
+        task_request = (
+            task["title"] if task["title"] == task["text"] else task["title"] + "\n" + task["text"]
+        )
     tokens_limit = budget or actor["budget"]
     require(256 <= tokens_limit <= 32768, "上下文预算不在允许范围内")
     cut, at = session["last_context_at"], now()
@@ -483,6 +486,10 @@ def build_context(
     redundant = []
     query_normalized = normalize(q)
     for key, row in tuple(entries.items()):
+        if key == task_id and task_request == q:
+            redundant.append({"id": key, "title": row["title"], "reason": "任务全文已在本轮请求中"})
+            del entries[key]
+            continue
         if (
             row["type"] == "message"
             and row.get("role") == "user"
@@ -563,6 +570,8 @@ def build_context(
     ).fetchall()
     used = sum(r["tokens"] for r in selected)
     assert used <= tokens_limit
+    inputs = [r["id"] for r in selected]
+    workspace, restricted = source_requirements(c, pid, inputs + ([task_id] if task_id else []))
     return {
         "as_of": at,
         "since": cut,
@@ -574,10 +583,8 @@ def build_context(
         "omitted": omitted,
         "retired": retired,
         "rendered": rendered,
-        "workspace_used": any(FILE_GRANT in r["audience"] for r in selected),
-        "restricted": bool(
-            session["private"] or task_restricted or any(needs_identity(r["audience"]) for r in selected)
-        ),
+        "workspace_used": workspace or "workspace" in inputs,
+        "restricted": bool(session["private"] or restricted),
     }
 
 

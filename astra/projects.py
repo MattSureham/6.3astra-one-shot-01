@@ -12,6 +12,7 @@ from . import workspace
 from .db import Conn, DomainError, Row, encode, event, get, insert, now, one, require, uid
 from .items import add_item, decode_item
 from .memory import remember
+from .runtimes.base import valid_model
 
 BUSY = ("queued", "running", "waiting", "stopping")
 
@@ -30,7 +31,7 @@ class AgentInput(Input):
     name: str = Field(min_length=1, max_length=48)
     role: str = Field(default="协作者", min_length=1, max_length=80)
     instructions: str = Field(default="", max_length=12000)
-    runtime: Literal["ollama", "codex", "claude", "opencode"] = "ollama"
+    runtime: Literal["ollama", "codex", "claude", "opencode", "dsh"] = "ollama"
     provider: Literal["local", "configured"] = "local"
     model: str = Field(default="qwen3.5:2b", max_length=160)
     access: Literal["none", "read", "review"] = "read"
@@ -42,9 +43,9 @@ class AgentInput(Input):
         if self.provider == "local":
             if not self.model or "cloud" in self.model.lower():
                 raise ValueError("本地推理需要已安装的非云端模型")
-        elif self.runtime == "ollama":
-            raise ValueError("Ollama 仅支持本地模型")
-        if self.model.startswith("-") or any(x.isspace() or not x.isprintable() for x in self.model):
+        elif self.runtime in ("ollama", "dsh"):
+            raise ValueError("此运行时仅支持本地模型")
+        if not valid_model(self.model):
             raise ValueError("模型名称包含无效字符")
         return self
 

@@ -1,0 +1,212 @@
+"""Deterministic broker tests use a scripted stream, never runtime acceptance."""
+
+import asyncio
+import json
+import secrets
+from pathlib import Path
+
+import pytest
+
+from astra import runs, runtimes, tasks
+from astra.broker import Broker
+from astra.db import DomainError, get
+from astra.engine import Engine
+from astra.memory import list_memory, remember, revoke
+from astra.projects import project, timeline
+from astra.retrieval import Scope, search
+
+
+async def until(db, pid, rid, state):
+    async with asyncio.timeout(4):
+        while True:
+            with db.tx() as c:
+                item = runs.trace(c, pid, rid)
+            if item["state"] == state:
+                return item
+            if item["state"] in {"failed", "completed", "interrupted"}:
+                raise AssertionError(item["error"] or item["state"])
+            await asyncio.sleep(0.01)
+
+
+def scripted(monkeypatch, replies):
+    async def stub(request):
+        assert not any(request.cwd.iterdir())
+        next_ = replies.pop(0)
+        if isinstance(next_, Exception):
+            raise next_
+        if isinstance(next_, dict):
+            next_ = json.dumps(next_)
+        yield {"type": "delta", "text": next_}
+        yield {"type": "usage", "text": "test", "input_tokens": 12, "output_tokens": 4}
+
+    monkeypatch.setattr(runtimes, "stream", stub)
+
+
+def test_boot_recovery_and_storage(db, team):
+    pid, a, _, s, _ = team
+    with db.tx(write=True) as c:
+        work = tasks.create_task(c, pid, title="thing", agent_id=a["id"], session_id=s["id"])
+        row = runs.queue(c, pid, s["id"], "partial", task_id=work["id"])
+        runs.start(c, pid, row["id"])
+    with db.tx(write=True) as c:
+        assert runs.recover(c) == 1
+        assert runs.recover(c) == 0
+        assert get(c, "runs", pid, row["id"])["state"] == "interrupted"
+        assert tasks.task(c, pid, work["id"])["state"] == "interrupted"
+
+
+async def test_delegated_result_and_native_context_isolation(monkeypatch, db, team):
+    pid, a, b, s, _ = team
+    engine = Engine(db, "http://127.0.0.1:1", parallel=1)
+    secret = secrets.token_hex(6)
+    scripted(
+        monkeypatch,
+        [
+            {"tool": "delegate", "agent": b["name"], "title": "Review", "text": "Inspect the material"},
+            secret,
+            "done",
+        ],
+    )
+    with db.tx(write=True) as c:
+        top = tasks.create_task(c, pid, title="Plan", agent_id=a["id"], session_id=s["id"])
+        row = runs.queue(c, pid, s["id"], "I need review", task_id=top["id"])
+    await engine.launch(row)
+    with db.tx() as c:
+        trace = runs.trace(c, pid, row["id"])
+        assert trace["state"] == "completed"
+        assert secret in trace["calls"][-1]["prompt"]
+        work = tasks.tasks(c, Scope(pid))
+        assert len(work) == 2 and {w["state"] for w in work} == {"done"}
+        child = next(w for w in work if w["parent_id"])
+        assert child["parent_id"] == top["id"] and child["result"] == secret
+        assert child["session_id"] != s["id"]
+        assert "I need review" not in [
+            m["text"] for m in timeline(c, pid, child["session_id"])["messages"]
+        ]
+    await engine.shutdown()
+
+
+@pytest.mark.parametrize("decision", ["approve", "reject", "external-change", "stale"])
+async def test_approval_is_bound_to_file_and_context(monkeypatch, db, team, decision):
+    pid, a, _, s, _ = team
+    engine = Engine(db, "http://127.0.0.1:1")
+    scripted(
+        monkeypatch,
+        [
+            {"tool": "read", "path": "chapter.txt"},
+            {"tool": "write", "path": "chapter.txt", "text": "new"},
+            "finished",
+        ],
+    )
+    with db.tx(write=True) as c:
+        mem = remember(c, pid, key="topic", text="subject", pinned=True)
+        c.execute("UPDATE agents SET access='review' WHERE id=?", (a["id"],))
+        file = Path(project(c, pid)["root"]) / "chapter.txt"
+        file.write_text("old")
+        row = runs.queue(c, pid, s["id"], "write chapter")
+    worker = engine.launch(row)
+    item = await until(db, pid, row["id"], "waiting")
+    approval = item["approvals"][0]
+    assert "new" in approval["payload"]["diff"] and file.read_text() == "old"
+    if decision == "external-change":
+        file.write_text("concurrent")
+    if decision == "stale":
+        with db.tx(write=True) as c:
+            revoke(c, pid, mem["id"], "changed")
+    result = await engine.decide(pid, approval["id"], decision != "reject")
+    await worker
+    assert file.read_text() == {"approve": "new", "external-change": "concurrent"}.get(decision, "old")
+    assert result["state"] == {"approve": "approved", "reject": "rejected"}.get(decision, "conflict")
+    with pytest.raises(DomainError):
+        await engine.decide(pid, approval["id"], True)
+    await engine.shutdown()
+
+
+async def test_read_delete_race(db, team):
+    pid, a, _, s, _ = team
+    engine = Engine(db, "http://127.0.0.1:1")
+    with db.tx(write=True) as c:
+        c.execute("UPDATE agents SET access='review' WHERE id=?", (a["id"],))
+        file = Path(project(c, pid)["root"]) / "alpha"
+        file.write_text("before")
+        row = runs.queue(c, pid, s["id"], "edit")
+        run, agent, ctx, _, _ = runs.start(c, pid, row["id"])
+    broker = Broker(engine, run, agent, ctx)
+    await broker.invoke({"tool": "read", "path": "alpha"})
+    file.unlink()
+    result = await broker.invoke({"tool": "write", "path": "alpha", "text": "after"})
+    assert not result["ok"] and not file.exists()
+    await engine.shutdown()
+
+
+async def test_restricted_tool_result_does_not_escape(monkeypatch, db, team):
+    pid, a, b, s, _ = team
+    engine = Engine(db, "http://127.0.0.1:1")
+    token = secrets.token_hex(9)
+    with db.tx(write=True) as c:
+        hidden = tasks.create_task(c, pid, agent_id=a["id"], title=token, private=True)
+        tasks.set_task(c, pid, hidden["id"], "done")
+        row = runs.queue(c, pid, s["id"], "summary")
+    scripted(
+        monkeypatch, [{"tool": "tasks"}, {"tool": "send", "agent": b["name"], "text": token}, token]
+    )
+    await engine.launch(row)
+    with db.tx() as c:
+        trace = runs.trace(c, pid, row["id"])
+        assert trace["restricted"]
+        assert not search(c, Scope(pid, b), token)
+        assert trace["context"]["tool_context"][0]["items"][0]["title"] == token
+        assert not [e for e in trace["events"] if e["kind"] == "tool.result"][-1]["data"]["ok"]
+    await engine.shutdown()
+
+
+async def test_memory_tool_untrusted_and_runtime_failure_retry(monkeypatch, db, team):
+    pid, a, _, s, _ = team
+    engine = Engine(db, "http://127.0.0.1:1")
+    scripted(
+        monkeypatch,
+        [
+            RuntimeError("exited"),
+            {"tool": "remember", "key": "Plan", "text": "A", "kind": "fact"},
+            "done",
+        ],
+    )
+    with db.tx(write=True) as c:
+        x = runs.queue(c, pid, s["id"], "test")
+    await engine.launch(x)
+    with db.tx(write=True) as c:
+        assert runs.trace(c, pid, x["id"])["state"] == "failed"
+        retry = runs.queue(c, pid, s["id"], "", retry_of=x["id"])
+    await engine.launch(retry)
+    with db.tx() as c:
+        assert list_memory(c, pid)[0]["kind"] == "unverified"
+        assert runs.trace(c, pid, retry["id"])["state"] == "completed"
+        assert len(runs.events(c, pid, rid=retry["id"])) >= 7
+    await engine.shutdown()
+
+
+async def test_parallelism_busy_and_stop(monkeypatch, db, team):
+    pid, _, _, s1, s2 = team
+    engine = Engine(db, "http://127.0.0.1:1", parallel=2)
+    joined = asyncio.Barrier(2)
+
+    async def stall(request):
+        yield {"type": "delta", "text": "partial"}
+        await joined.wait()
+        await asyncio.sleep(10)
+
+    monkeypatch.setattr(runtimes, "stream", stall)
+    with db.tx(write=True) as c:
+        work = [runs.queue(c, pid, s["id"], "work") for s in (s1, s2)]
+        with pytest.raises(DomainError):
+            runs.queue(c, pid, s1["id"], "duplicate")
+    for w in work:
+        engine.launch(w)
+    await asyncio.sleep(0.05)
+    assert joined.n_waiting == 0
+    await asyncio.gather(*(engine.stop(pid, w["id"]) for w in work))
+    with db.tx() as c:
+        for w in work:
+            trace = runs.trace(c, pid, w["id"])
+            assert trace["state"] == "interrupted" and trace["calls"][0]["output"] == "partial"
+    await engine.shutdown()

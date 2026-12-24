@@ -1,0 +1,277 @@
+"""Tools are validated here, independently of the CLI that proposed them."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from typing import TYPE_CHECKING
+
+from . import memory, runs, tasks, workspace
+from .db import Conn, Row, encode, event, get, require
+from .items import normalize, tokens
+from .projects import message, project
+from .protocol import MAX_TOOL_CHARS
+from .retrieval import Scope, budget_rows, estimate, search, stale_refs
+
+if TYPE_CHECKING:
+    from .engine import Engine
+
+
+def string(data: Row, name: str, *, default: str | None = None, limit: int = 20000) -> str:
+    result = data.get(name, default)
+    require(
+        isinstance(result, str) and len(result) <= limit and "\x00" not in result,
+        f"工具参数 {name} 无效",
+    )
+    return result
+
+
+class Broker:
+    def __init__(self, engine: Engine, run: Row, agent: Row, ctx: Row):
+        self.engine = engine
+        self.db = engine.db
+        self.run, self.agent, self.ctx = run, agent, ctx
+        self.pid, self.rid, self.sid = run["project_id"], run["id"], run["session_id"]
+        self.scope = Scope(self.pid, agent, run["task_id"])
+        self.parents = [r["id"] for r in ctx["items"] if r["type"] != "workspace"]
+        self.baselines: dict[str, str] = {}
+        self.actions: set[str] = set()
+
+    def ensure_fresh(self) -> None:
+        with self.db.tx() as c:
+            require(
+                not stale_refs(c, self.pid, self.parents),
+                "执行中引用的证据已失效，请使用最新上下文重试。",
+                409,
+            )
+
+    async def invoke(self, data: Row) -> Row:
+        self.ensure_fresh()
+        tool = string(data, "tool", limit=60)
+        with self.db.tx(write=True) as c:
+            event(c, self.pid, "tool.request", data, self.sid, self.rid)
+        try:
+            reply = await self._execute(tool, data)
+            result = {"tool": tool, "ok": True, "result": reply}
+        except (ValueError, TypeError, KeyError) as exc:
+            result = {"tool": tool, "ok": False, "error": str(exc)[:500]}
+        with self.db.tx(write=True) as c:
+            event(c, self.pid, "tool.result", result, self.sid, self.rid)
+        return result
+
+    async def _execute(self, tool: str, data: Row):
+        if tool in {"read", "grep", "list", "write"}:
+            return await self._file(tool, data)
+        if tool == "search":
+            return self._search(string(data, "query", limit=1000))
+        if tool == "tasks":
+            with self.db.tx(write=True) as c:
+                items, result = [], []
+                budget = min(self.agent["budget"], 1600)
+                for row in tasks.tasks(c, self.scope, limit=24):
+                    value = {k: row[k] for k in ("id", "agent_name", "title", "state", "parent_id")}
+                    cost = estimate(encode(value)) + 1
+                    if sum(t["tokens"] for t in items) + cost > budget:
+                        break
+                    items.append(
+                        {
+                            **value,
+                            "text": row["title"],
+                            "tokens": cost,
+                            "type": "task",
+                            "audience": row["audience"],
+                            "reasons": ["主动查询任务"],
+                        }
+                    )
+                    result.append(value)
+                self._record(c, "任务列表", items, budget)
+                return result
+        signature = json.dumps(data, sort_keys=True)
+        if tool == "remember":
+            signature = "remember:" + normalize(string(data, "key", limit=160))
+        require(signature not in self.actions, "重复操作已阻止。请根据已完成的工具结果直接答复。")
+        self.actions.add(signature)
+        if tool == "remember":
+            return self._remember(data)
+        if tool in {"create_task", "delegate"}:
+            return await self._create(data, tool == "delegate")
+        if tool == "set_task":
+            with self.db.tx(write=True) as c:
+                r = tasks.set_task(
+                    c,
+                    self.pid,
+                    string(data, "id", limit=80),
+                    string(data, "state", limit=20),
+                    actor=self.agent["id"],
+                )
+                return {"id": r["id"], "state": r["state"]}
+        if tool == "send":
+            require(not self.ctx["restricted"], "此轮包含受限上下文，不能转发消息", 403)
+            with self.db.tx(write=True) as c:
+                target = tasks.resolve_agent(c, self.pid, string(data, "agent", limit=80))
+                item = tasks.send(
+                    c,
+                    self.pid,
+                    self.agent["id"],
+                    target["id"],
+                    string(data, "text"),
+                    parents=self.parents,
+                    task_id=self.run["task_id"],
+                )
+                return {"message_id": item["id"], "to": target["name"]}
+        raise ValueError("不支持该工具，请检查名称")
+
+    def _search(self, query: str) -> Row:
+        require(query.strip(), "请提供检索关键词")
+        with self.db.tx(write=True) as c:
+            memory.expire(c, self.pid)
+            rows = search(c, self.scope, query, exclude_id=self.run["input_id"], limit=20)
+            budget = min(1600, self.agent["budget"])
+            items, _, content = budget_rows(
+                rows, budget, tokens(query, query=True), self.sid, self.ctx["since"], max_items=8
+            )
+            self._record(c, query, items, budget)
+            return {"evidence": content, "count": len(items)}
+
+    def _record(self, c: Conn, query: str, items: list[Row], budget: int):
+        if any(r["audience"] for r in items):
+            self.ctx["restricted"] = True
+            runs.restrict_run(c, self.run)
+        self.parents.extend(r["id"] for r in items if r["id"] not in self.parents)
+        snapshot = {
+            "query": query,
+            "items": items,
+            "budget": budget,
+            "used": sum(i["tokens"] for i in items),
+        }
+        self.ctx["tool_context"].append(snapshot)
+        c.execute("UPDATE runs SET context=? WHERE id=?", (encode(self.ctx), self.rid))
+
+    def _remember(self, data: Row) -> Row:
+        with self.db.tx(write=True) as c:
+            audience = ["agent:" + self.agent["id"]] if self.ctx["restricted"] else []
+            source = message(
+                c,
+                self.pid,
+                self.sid,
+                "tool",
+                encode(data),
+                run=self.rid,
+                task=self.run["task_id"],
+                audience=audience,
+                metadata={"tool": "remember"},
+                parents=self.parents,
+            )
+            kind = string(data, "kind", default="unverified", limit=32)
+            category = string(data, "category", default="note", limit=32)
+            r = memory.remember(
+                c,
+                self.pid,
+                key=string(data, "key", limit=160),
+                text=string(data, "text"),
+                category=category if category in memory.CATEGORIES else "note",
+                kind=kind if kind in memory.KINDS else "unverified",
+                reason=string(data, "reason", default="Agent 提交，等待用户核实", limit=4000),
+                actor_id=self.agent["id"],
+                source_id=source["id"],
+                dependencies=self.parents,
+            )
+            if r["state"] == "active":
+                self.parents.append(r["id"])
+            return {"id": r["id"], "status": r["outcome"], "kind": r["kind"], "confirmed": False}
+
+    async def _create(self, data: Row, delegate: bool) -> Row:
+        with self.db.tx(write=True) as c:
+            target = self.agent
+            if delegate:
+                require(self.agent["orchestrator"], "需要编排权限", 403)
+                require(not self.ctx["restricted"], "此轮包含受限上下文，不能自动委派", 403)
+                target = tasks.resolve_agent(c, self.pid, string(data, "agent", limit=80))
+                require(target["id"] != self.agent["id"], "请将任务委派给另一位 Agent")
+                require(
+                    target["provider"] == "local",
+                    "自动委派仅限本地模型。请用户直接运行使用外部服务的任务。",
+                )
+            work = tasks.create_task(
+                c,
+                self.pid,
+                title=string(data, "title", limit=160),
+                text=string(data, "text", default=""),
+                agent_id=target["id"],
+                parent_id=self.run["task_id"],
+                requester_id=self.agent["id"],
+                requester_session_id=self.sid,
+                private=self.ctx["restricted"],
+                parents=self.parents,
+            )
+            if not delegate:
+                return {"task_id": work["id"], "state": "open"}
+            child = runs.queue(c, self.pid, work["session_id"], "", task_id=work["id"])
+            event(
+                c,
+                self.pid,
+                "delegated",
+                {"task_id": work["id"], "run_id": child["id"], "agent": target["name"]},
+                self.sid,
+                self.rid,
+            )
+        # No inference slot or database lock is held while a child works.
+        await self.engine.launch(child)
+        with self.db.tx() as c:
+            work = tasks.task(c, self.pid, work["id"])
+            if work["result_id"]:
+                output = get(c, "items", self.pid, work["result_id"])
+                if json.loads(output["audience"]) or output["excluded"]:
+                    return {
+                        "task_id": work["id"],
+                        "state": work["state"],
+                        "result": "结果受限，待用户查看",
+                    }
+                self.parents.append(output["id"])
+                return {
+                    "task_id": work["id"],
+                    "state": work["state"],
+                    "result": output["text"][:MAX_TOOL_CHARS],
+                }
+            return {"task_id": work["id"], "state": work["state"]}
+
+    async def _file(self, tool: str, data: Row) -> Row | list:
+        require(self.agent["access"] != "none", "此 Agent 未获工作区访问权限", 403)
+        with self.db.tx() as c:
+            root = project(c, self.pid)["root"]
+        path = string(data, "path", default="", limit=4096)
+        if tool == "list":
+            return (await asyncio.to_thread(workspace.list_files, root, path))[:100]
+        if tool == "grep":
+            return await asyncio.to_thread(
+                workspace.search_files, root, string(data, "query", limit=256), path, 25
+            )
+        if tool == "read":
+            offset = data.get("offset", 0)
+            require(type(offset) is int, "文件偏移量必须为整数")
+            info = await asyncio.to_thread(workspace.read_file, root, path, offset=offset)
+            self.baselines[path] = info["sha256"]
+            if len(info["text"]) > MAX_TOOL_CHARS:
+                info.update(
+                    text=info["text"][:MAX_TOOL_CHARS],
+                    next_offset=offset + MAX_TOOL_CHARS,
+                    truncated=True,
+                )
+            return info
+        require(self.agent["access"] == "review", "此 Agent 只有读取权限", 403)
+        draft = await asyncio.to_thread(
+            workspace.draft_write, root, path, string(data, "text", limit=180000)
+        )
+        if draft["base_sha256"]:
+            require(path in self.baselines, "请先 read 读取已有文件，再申请替换")
+        if path in self.baselines:
+            require(
+                self.baselines[path] == draft["base_sha256"], "读取后文件已变化，请重新读取并处理冲突"
+            )
+        if not draft["diff"]:
+            return {"path": path, "status": "unchanged"}
+        draft["restricted"] = self.ctx["restricted"]
+        result = await self.engine.approval(self.run, draft)
+        if result.get("sha256"):
+            self.baselines[path] = result["sha256"]
+        return result
